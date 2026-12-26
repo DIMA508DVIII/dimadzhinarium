@@ -37,7 +37,7 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 npm test                   # node --test test/*.test.mjs — 52 теста
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
-npm run smoke:server       # смоук на BINGO_TG × 6 команд через HTTP (нужен --bank)
+npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_TG × 6 через HTTP (нужен банк LQUIZ)
 ```
 
 ## Решения по открытым вопросам (согласовано)
@@ -117,7 +117,7 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 не прошедшие `validateQuestion`, в тест не попадают.
 
 ```bash
-npm run sim                               # синтетические ответчики (p=0.5), мгновенно (нужен --bank)
+npm run sim -- --bank /путь/к/hermes_chgk.db   # синтетические ответчики (p=0.5), мгновенно
 node tools/simulate_game.mjs --answerer llm --model qwen38-2b \
   --base-url http://127.0.0.1:18082/v1    # LLM выбирает вариант из 4 (верный + 3 дистрактора)
 node tools/simulate_game.mjs --answerer llm-free --model qwen38-2b \
