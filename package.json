@@ -6,6 +6,7 @@
   "description": "Димаджинариум — заготовка нового игрового режима (6 команд × 6 вопросов) поверх стека LQUIZ",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "validate": "node src/validate_questions.mjs data/questions.sample.json"
+    "validate": "node src/validate_questions.mjs data/questions.sample.json",
+    "sim": "node tools/simulate_game.mjs"
   }
 }

@@ -22,11 +22,11 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
 | `schema.sql` | SQLite: `teams` (+position, is_bot), `games` (team_count 3..7), `questions` (accepted/rejected), `submissions`, `score_events`, `v_team_totals` |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 30 тестов `node:test` |
+| `test/*.test.mjs` | 35 тестов `node:test` |
 
 ```bash
 cd dimadzhinarium
-npm test                   # node --test test/*.test.mjs — 30 тестов
+npm test                   # node --test test/*.test.mjs — 35 тестов
 npm run validate           # валидатор на data/questions.sample.json → ✅
 ```
 
@@ -38,6 +38,26 @@ npm run validate           # валидатор на data/questions.sample.json 
 4. **Порядок вопросов** — в раунде r слот i = вопрос №r команды с позицией i (1-й от первой, 2-й от второй…).
 5. **Режим «хардкор»** — дополнительно к обычному: автор получает столько же, сколько верная команда
    (`answering − k`); `k = 0` и `k = answering` — никому. Выбирается на игру (`games.scoring_mode`).
+
+## Тест-прогон ботами (`tools/simulate_game.mjs`)
+
+6 ботов, каждый берёт 6 вопросов из своей колоды банка LQUIZ (по умолчанию
+`BALKAN_2, BELARUS_MIRROR, BINGO_TG, KRUG_SET, MC_SET, MOROSHKA`;
+`--packages` задаёт список), играют 6 раундов по правилу «в раунде r слот i — вопрос №r
+команды i»; на вопрос отвечают остальные 5 ботов; очки — `normal` и `hardcore` сразу,
+зачёт — `isAcceptedAnswer`. Медиа-вопросы (картинки/ссылки/`needs_media=1`) и вопросы,
+не прошедшие `validateQuestion`, в тест не попадают.
+
+```bash
+npm run sim                               # синтетические ответчики (p=0.5), мгновенно
+node tools/simulate_game.mjs --answerer llm --model qwen38-2b \
+  --base-url http://127.0.0.1:18082/v1    # LLM выбирает вариант из 4 (версия + 3 дистрактора)
+node tools/simulate_game.mjs --answerer llm --facts /путь/facts_for_bank.json
+node tools/simulate_game.mjs --packages MOROSHKA,KRUG_SET,BINGO_TG,BALKAN_2,MC_SET,SBR_4 --db /tmp/dim.db
+```
+
+`--db <файл>` пишет партию в SQLite по `schema.sql` (games/teams/questions/submissions/score_events)
+и сверяет `v_team_totals` с расчётом в памяти.
 
 ## План и переиспользование LQUIZ
 
