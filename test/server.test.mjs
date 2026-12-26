@@ -375,3 +375,99 @@ test('HTTP: таймер как в LQUIZ — время вышло → авто�
     app.close();
   }
 });
+
+
+test('HTTP: пауза/продолжить, экран зала (/screen, public state), новая игра', async () => {
+  const app = await startTestApp();
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    // /screen отдаётся
+    const screen = await fetch(app.base + '/screen');
+    assert.equal(screen.status, 200);
+    assert.match(await screen.text(), /экран зала/i);
+    // public state в лобби
+    let ps = await call(app.base, '/api/public/state');
+    assert.equal(ps.status, 200);
+    assert.equal(ps.data.ok, true);
+    assert.equal(ps.data.status, 'questions');
+    assert.equal(ps.data.question, null);
+    // 3 команды + пакеты
+    const joined = [];
+    for (const name of ['Альфа', 'Бета', 'Гамма']) {
+      const r = await call(app.base, '/api/join', { method: 'POST', body: { name } });
+      joined.push(r.data);
+    }
+    for (const j of joined) {
+      const r = await call(app.base, '/api/team/package', {
+        method: 'POST',
+        headers: { 'x-team-token': j.token },
+        body: { format: 'json', json: JSON.stringify({ team: j.team.name, questions: makeQuestions(j.team.name) }) },
+      });
+      assert.equal(r.status, 200);
+    }
+    let r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+    // public state во время игры: вопрос есть, ответ скрыт
+    ps = await call(app.base, '/api/public/state');
+    assert.equal(ps.data.status, 'playing');
+    assert.ok(ps.data.question.text);
+    assert.equal(ps.data.question.answer, null);
+    assert.equal(ps.data.game.paused, false);
+    // пауза
+    r = await call(app.base, '/api/admin/pause', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+    assert.ok(r.data.remainingMs > 0);
+    // ответ на паузе — 409
+    r = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[1].token },
+      body: { answer: 'Не важно' },
+    });
+    assert.equal(r.status, 409);
+    // admin state: canResume / canPause
+    let st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.canResume, true);
+    assert.equal(st.data.canPause, false);
+    assert.equal(st.data.game.paused, true);
+    // public state: пауза видна
+    ps = await call(app.base, '/api/public/state');
+    assert.equal(ps.data.game.paused, true);
+    assert.ok(ps.data.game.timeLeftMs > 0);
+    // продолжить
+    r = await call(app.base, '/api/admin/resume', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+    st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.game.paused, false);
+    assert.equal(st.data.canPause, true);
+    // ответ после продолжения принимается
+    r = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[1].token },
+      body: { answer: 'Ответ-Альфа-1' },
+    });
+    assert.equal(r.status, 200);
+    // доиграть 18 вопросов
+    for (let i = 0; i < 18; i += 1) {
+      const fin = await call(app.base, '/api/admin/finalize', { method: 'POST', headers: admin, body: {} });
+      assert.equal(fin.status, 200);
+      const nxt = await call(app.base, '/api/admin/next', { method: 'POST', headers: admin, body: {} });
+      assert.equal(nxt.status, 200);
+    }
+    st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.game.status, 'finished');
+    // новая игра: архив + сброс
+    r = await call(app.base, '/api/admin/new-game', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+    assert.ok(r.data.archived && r.data.archived.id >= 1);
+    st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.game.status, 'questions');
+    assert.equal(st.data.teams.length, 0);
+    assert.equal(st.data.archive.length, 1);
+    assert.equal(st.data.archive[0].teamCount, 3);
+    ps = await call(app.base, '/api/public/state');
+    assert.equal(ps.data.status, 'questions');
+    assert.equal(ps.data.question, null);
+  } finally {
+    app.close();
+  }
+});

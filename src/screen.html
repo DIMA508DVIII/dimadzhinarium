@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Димаджинариум — экран зала</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: radial-gradient(1200px 600px at 20% -10%, #1d2a4a 0%, #0b0e14 55%);
+    color: #eef2f8; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 32px 10px; }
+  header h1 { margin: 0; font-size: clamp(22px, 2.6vw, 36px); letter-spacing: .01em; }
+  #status-line { color: #93a4c4; font-size: clamp(14px, 1.4vw, 20px); }
+  main {
+    flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 34%);
+    gap: 24px; padding: 8px 32px 24px; min-height: 0;
+  }
+  .stage {
+    background: rgba(23, 30, 46, .78); border: 1px solid #26314a; border-radius: 18px;
+    padding: 26px 30px; display: flex; flex-direction: column; min-height: 0;
+  }
+  .side { display: flex; flex-direction: column; min-height: 0; }
+  .card {
+    background: rgba(23, 30, 46, .78); border: 1px solid #26314a; border-radius: 18px;
+    padding: 18px 20px; flex: 1; min-height: 0; overflow: auto;
+  }
+  .q-head {
+    display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    color: #93a4c4; font-size: clamp(14px, 1.3vw, 20px); margin-bottom: 10px;
+  }
+  .q-text {
+    white-space: pre-wrap; font-size: clamp(22px, 2.6vw, 46px); line-height: 1.35;
+    font-weight: 600; overflow-y: auto; flex: 1; min-height: 0;
+  }
+  .timer { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+  #timerText { font-variant-numeric: tabular-nums; font-weight: 800; font-size: clamp(44px, 6vw, 96px); line-height: 1; }
+  #timerText.low { color: #f87171; }
+  #timerLabel { color: #93a4c4; font-size: clamp(14px, 1.4vw, 22px); }
+  #timerTrack { height: 12px; background: #1c2538; border-radius: 999px; overflow: hidden; margin: 8px 0 16px; }
+  #timerFill { height: 100%; width: 100%; background: #3b82f6; border-radius: 999px; transition: width .15s linear; }
+  #timerFill.low { background: #ef4444; }
+  #timerFill.reveal { background: #10b981; }
+  .reveal { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: rgba(16, 185, 129, .12); border-left: 6px solid #10b981; }
+  .reveal .label { color: #93a4c4; font-size: clamp(13px, 1.2vw, 18px); }
+  .reveal .ans { font-size: clamp(26px, 3.2vw, 56px); font-weight: 800; margin: 4px 0 6px; }
+  .reveal .accepted, .reveal .comment { color: #b6c4de; font-size: clamp(14px, 1.4vw, 22px); white-space: pre-wrap; }
+  .reveal .k { margin-top: 8px; font-size: clamp(16px, 1.7vw, 26px); font-weight: 700; }
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 12px; }
+  .big { font-size: clamp(28px, 4vw, 64px); font-weight: 800; }
+  .sub { color: #93a4c4; font-size: clamp(16px, 1.7vw, 26px); }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 6px; }
+  .chip { padding: 8px 16px; border-radius: 999px; background: #1c2538; border: 1px solid #2d3a55; font-size: clamp(15px, 1.5vw, 22px); }
+  .chip.ok { border-color: #10b981; color: #a7f3d0; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 10px 8px; border-bottom: 1px solid #26314a; text-align: left; font-size: clamp(16px, 1.6vw, 26px); }
+  th { color: #93a4c4; font-size: clamp(12px, 1.1vw, 16px); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+  td.pts { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
+  tr:first-child td { color: #fde68a; }
+  footer { padding: 0 32px 14px; color: #5f6f8d; font-size: 13px; display: flex; justify-content: space-between; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Димаджинариум</h1>
+  <div id="status-line"></div>
+</header>
+<main>
+  <section class="stage" id="stage">
+    <div id="lobby" class="center" hidden>
+      <div class="big">Сбор пакетов</div>
+      <div id="lobby-sub" class="sub"></div>
+      <div id="lobby-teams" class="chips"></div>
+    </div>
+    <div id="game" hidden style="display:flex;flex-direction:column;min-height:0;flex:1">
+      <div class="q-head">
+        <span id="q-progress"></span>
+        <span id="q-author"></span>
+      </div>
+      <div class="timer">
+        <span id="timerText">—</span>
+        <span id="timerLabel"></span>
+      </div>
+      <div id="timerTrack"><div id="timerFill"></div></div>
+      <div id="q-text" class="q-text"></div>
+      <div id="reveal" class="reveal" hidden>
+        <div class="label">Правильный ответ</div>
+        <div class="ans" id="reveal-answer"></div>
+        <div class="accepted" id="reveal-accepted"></div>
+        <div class="comment" id="reveal-comment"></div>
+        <div class="k" id="reveal-k"></div>
+      </div>
+    </div>
+    <div id="finish" class="center" hidden>
+      <div class="big">🏁 Игра завершена</div>
+      <div id="winner" class="sub" style="font-size:clamp(20px,2.4vw,40px);font-weight:700"></div>
+    </div>
+  </section>
+  <aside class="side">
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:clamp(16px,1.5vw,24px)">Лидерборд</h2>
+      <table>
+        <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
+        <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+  </aside>
+</main>
+<footer>
+  <span>Экран для зала · обновление раз в 0.5 с</span>
+  <span id="foot-note"></span>
+</footer>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let state = null;
+  let fetchedAt = 0;
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let lastFitKey = '';
+
+  // Автоподгонка текста вопроса под высоту сцены: уменьшаем шрифт, пока текст
+  // не поместится целиком (для зала прокрутка недопустима).
+  function fitQuestion() {
+    const el = $('q-text');
+    el.style.fontSize = '';
+    let fs = parseFloat(getComputedStyle(el).fontSize) || 30;
+    const min = 14;
+    let guard = 0;
+    while (el.scrollHeight > el.clientHeight + 1 && fs > min && guard < 80) {
+      fs -= 1;
+      el.style.fontSize = `${fs}px`;
+      guard += 1;
+    }
+  }
+
+  function fmt(ms) {
+    const t = Math.ceil(Math.max(0, ms) / 1000);
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+
+  function render(st) {
+    state = st;
+    fetchedAt = Date.now();
+    const g = st.game;
+    const status = st.status;
+
+    $('status-line').textContent =
+      status === 'questions'
+        ? `Лобби · команд ${st.teams.length}`
+        : status === 'playing'
+          ? `Раунд ${g.currentRound} из 6${g.paused ? ' · ⏸ пауза' : ''}`
+          : 'Игра завершена';
+
+    $('lobby').hidden = status !== 'questions';
+    $('game').hidden = status !== 'playing' || !st.question;
+    $('finish').hidden = status !== 'finished';
+
+    if (status === 'questions') {
+      const ready = st.teams.filter((t) => t.submitted).length;
+      $('lobby-sub').textContent = `Пакеты прислали: ${ready} из ${st.teams.length} команд`;
+      $('lobby-teams').innerHTML = st.teams
+        .map((t) => `<span class="chip ${t.submitted ? 'ok' : ''}">${esc(t.name)}${t.submitted ? ' ✓' : ''}</span>`)
+        .join('');
+    }
+
+    if (status === 'playing' && st.question) {
+      const q = st.question;
+      $('q-progress').textContent = `Вопрос ${q.number} из ${q.total} · раунд ${q.round}`;
+      $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
+      $('q-text').textContent = q.text;
+      $('reveal').hidden = !q.finalized;
+      if (q.finalized) {
+        $('reveal-answer').textContent = q.answer || '—';
+        $('reveal-accepted').textContent = q.accepted ? `Зачёт: ${q.accepted}` : '';
+        $('reveal-comment').textContent = q.commentary || '';
+        $('reveal-k').textContent = `Верно ответили: ${q.k} из ${q.answering}`;
+      }
+      const fitKey = `${q.text}|${q.finalized ? 'reveal' : 'question'}|${window.innerWidth}x${window.innerHeight}`;
+      if (fitKey !== lastFitKey) {
+        lastFitKey = fitKey;
+        fitQuestion();
+      }
+    }
+
+    if (status === 'finished') {
+      const top = st.leaderboard[0];
+      $('winner').textContent = top ? `Победитель: ${top.name} — ${top.points} очк.` : '';
+    }
+
+    // innerHTML только через esc() — имена команд приходят от пользователей
+    $('leaderboard').innerHTML = st.leaderboard
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td class="pts">${row.points}</td></tr>`)
+      .join('');
+    $('foot-note').textContent = status === 'playing' ? `режим ${g.scoringMode}` : '';
+  }
+
+  function paint() {
+    if (!state || state.status !== 'playing' || !state.question) return;
+    const g = state.game;
+    const elapsed = Date.now() - fetchedAt;
+    const text = $('timerText');
+    const label = $('timerLabel');
+    const fill = $('timerFill');
+
+    if (g.phase === 'question') {
+      const left = Math.max(0, (Number(g.timeLeftMs) || 0) - (g.paused ? 0 : elapsed));
+      text.textContent = fmt(left);
+      const total = Number(g.questionTimeMs) || 1;
+      fill.style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+      fill.classList.remove('reveal');
+      const low = left <= 5000;
+      text.classList.toggle('low', low);
+      fill.classList.toggle('low', low);
+      label.textContent = g.paused ? '⏸ пауза' : left > 0 ? 'на ответ' : 'время вышло';
+    } else {
+      const left = Math.max(0, (Number(g.revealLeftMs) || 0) - elapsed);
+      text.textContent = fmt(left);
+      text.classList.remove('low');
+      fill.classList.remove('low');
+      fill.classList.add('reveal');
+      fill.style.width = `${Math.max(0, Math.min(100, (left / (Number(g.revealMs) || 1)) * 100))}%`;
+      label.textContent = left > 0 ? `показ ответа · далее через ${Math.ceil(left / 1000)} с` : 'следующий вопрос…';
+    }
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch('/api/public/state', { cache: 'no-store' });
+      const data = await res.json();
+      if (data && data.ok) render(data);
+    } catch (e) {
+      $('status-line').textContent = 'нет связи с сервером';
+    }
+  }
+
+  window.addEventListener('resize', () => { lastFitKey = ''; });
+  poll();
+  setInterval(poll, 500);
+  setInterval(paint, 100);
+})();
+</script>
+</body>
+</html>

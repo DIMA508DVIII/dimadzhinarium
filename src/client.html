@@ -191,6 +191,7 @@
   let revealDeadlineLocal = 0;
   let paintInterval = null;
   let lockedForQuestion = null; // key вопроса, на котором уже истекло время
+  let lastPaused = false;       // была ли пауза на предыдущем опросе
 
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -316,6 +317,18 @@
     if (!state || state.game.status !== 'playing' || !state.question) return;
     const g = state.game;
     const q = state.question;
+    if (g.paused) {
+      // пауза: таймер заморожен на остатке, который вернул сервер
+      const left = Math.max(0, Number(g.timeLeftMs) || 0);
+      $('timerText').textContent = fmt(left);
+      const pct = totalMs > 0 ? Math.max(0, Math.min(100, (left / totalMs) * 100)) : 0;
+      $('timerFill').style.width = `${pct}%`;
+      const low = left <= 5000;
+      $('timerText').classList.toggle('low', low);
+      $('timerFill').classList.toggle('low', low);
+      $('timerLabel').textContent = '⏸ пауза';
+      return;
+    }
     if (g.phase === 'question' && !q.finalized) {
       const left = Math.max(0, deadlineLocal - Date.now());
       $('timerText').textContent = fmt(left);
@@ -353,6 +366,7 @@
   function resetQuestionUi() {
     currentKey = null;
     lastPhase = null;
+    lastPaused = false;
     lockedForQuestion = null;
     $('answer-text').value = '';
     $('answer-note').textContent = '';
@@ -396,13 +410,16 @@
       const q = st.question;
       const key = `${q.round}:${q.slot}`;
       const phase = g.phase;
+      const paused = Boolean(g.paused);
       const isNew = key !== currentKey;
       const phaseChanged = phase !== lastPhase;
+      const pausedChanged = paused !== lastPaused;
       if (isNew) {
         resetQuestionUi();
         currentKey = key;
       }
       lastPhase = phase;
+      lastPaused = paused;
 
       $('q-progress').textContent = `Раунд ${q.round} · вопрос ${q.number} из ${q.total}`;
       $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
@@ -411,7 +428,7 @@
 
       if (phase === 'question' && !q.finalized) {
         // дедлайн ставим локально от остатка, полученного с сервера (как в LQUIZ)
-        if (isNew || phaseChanged) {
+        if (isNew || phaseChanged || pausedChanged) {
           totalMs = Number(g.questionTimeMs) || 0;
           deadlineLocal = Date.now() + Math.max(0, Number(g.timeLeftMs) || 0);
           lockedForQuestion = null;
@@ -430,8 +447,11 @@
           lockAnswer(false, '');
           if (q.myAnswer && !$('answer-text').value) $('answer-text').value = q.myAnswer;
         }
+        if (paused && !q.isAuthor) {
+          lockAnswer(true, '⏸ Пауза — ведущий приостановил вопрос, ответы пока не принимаются');
+        }
         // коррекция дрейфа: если локальный отсчёт сильно разошёлся с сервером — подтянуть
-        if (!isNew && !phaseChanged) {
+        if (!paused && !isNew && !phaseChanged) {
           const serverLeft = Math.max(0, Number(g.timeLeftMs) || 0);
           if (Math.abs(deadlineLocal - Date.now() - serverLeft) > 1500) {
             deadlineLocal = Date.now() + serverLeft;

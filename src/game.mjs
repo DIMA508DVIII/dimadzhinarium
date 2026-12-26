@@ -10,7 +10,12 @@
 //      ведущий может закрыть вопрос досрочно (finalizeQuestion) и пропустить
 //      показ (advanceAfterReveal force) — processDue() доводит игру по часам;
 //      очки — score_events по awardQuestion (normal/hardcore);
-//      после 6·N вопросов — finished.
+//      после 6·N вопросов — finished;
+//    пауза: ведущий может поставить вопрос на паузу (pauseQuestion) — дедлайн
+//      снимается, остаток сохраняется в pause_remaining_ms, ответы не
+//      принимаются; resumeQuestion продолжает с остатка;
+//    новая игра: newGame() — финишировавшую партию кладёт в games_archive
+//      и сбрасывает лобби (status='questions'); лобби без партии — чистит.
 // ===================================================================
 import { randomBytes } from 'node:crypto';
 import { parseDocx } from './docx_parse.mjs';
@@ -387,6 +392,9 @@ export function submitAnswer(db, token, rawAnswer) {
   if (game.phase !== 'question' || q.finalized_at) {
     throw new GameError('время на ответ вышло', { status: 409 });
   }
+  if (game.paused_at_ms != null) {
+    throw new GameError('пауза: ответы временно не принимаются', { status: 409 });
+  }
   if (q.author_team_id === team.id) {
     throw new GameError('на свой вопрос команда не отвечает', { status: 409 });
   }
@@ -485,7 +493,8 @@ export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
     }
     db.prepare('UPDATE questions SET finalized_at = CURRENT_TIMESTAMP WHERE id = ?').run(q.id);
     db.prepare(
-      "UPDATE games SET phase = 'reveal', phase_started_at_ms = ?, deadline_at_ms = NULL WHERE id = ?"
+      `UPDATE games SET phase = 'reveal', phase_started_at_ms = ?, deadline_at_ms = NULL,
+         paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
     ).run(now, GAME_ID);
     db.exec('COMMIT');
     result = {
@@ -524,14 +533,51 @@ export function advanceAfterReveal(db, { force = false, now = Date.now() } = {})
     round += 1;
   }
   if (round > ROUNDS) {
-    db.prepare("UPDATE games SET status = 'finished', deadline_at_ms = NULL WHERE id = ?").run(GAME_ID);
+    db.prepare(
+      `UPDATE games SET status = 'finished', deadline_at_ms = NULL,
+         paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
+    ).run(GAME_ID);
     return { game: getGame(db), advanced: true, finished: true };
   }
   db.prepare(
     `UPDATE games SET current_round = ?, current_slot = ?, phase = 'question',
-       phase_started_at_ms = ?, deadline_at_ms = ? WHERE id = ?`
+       phase_started_at_ms = ?, deadline_at_ms = ?,
+       paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
   ).run(round, slot, now, now + game.question_time_ms, GAME_ID);
   return { game: getGame(db), advanced: true, finished: false };
+}
+
+/**
+ * Поставить текущий вопрос на паузу (только фаза 'question', вопрос не закрыт):
+ * дедлайн снимается, остаток сохраняется в pause_remaining_ms.
+ */
+export function pauseQuestion(db, { now = Date.now() } = {}) {
+  const game = getGame(db);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  if (game.phase !== 'question') {
+    throw new GameError('пауза возможна только во время вопроса', { status: 409 });
+  }
+  const q = getCurrentQuestion(db, game);
+  if (!q) throw new GameError('нет активного вопроса', { status: 409 });
+  if (q.finalized_at) throw new GameError('вопрос уже зафиксирован', { status: 409 });
+  if (game.paused_at_ms != null) throw new GameError('уже на паузе', { status: 409 });
+  const remaining = Math.max(0, (game.deadline_at_ms ?? now) - now);
+  db.prepare(
+    'UPDATE games SET paused_at_ms = ?, pause_remaining_ms = ?, deadline_at_ms = NULL WHERE id = ?'
+  ).run(now, remaining, GAME_ID);
+  return { game: getGame(db), remainingMs: remaining };
+}
+
+/** Снять паузу: отсчёт времени на ответ продолжается с оставшегося. */
+export function resumeQuestion(db, { now = Date.now() } = {}) {
+  const game = getGame(db);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  if (game.paused_at_ms == null) throw new GameError('сейчас не пауза', { status: 409 });
+  const remaining = Math.max(0, game.pause_remaining_ms ?? 0);
+  db.prepare(
+    'UPDATE games SET paused_at_ms = NULL, pause_remaining_ms = NULL, deadline_at_ms = ? WHERE id = ?'
+  ).run(now + remaining, GAME_ID);
+  return { game: getGame(db), remainingMs: remaining };
 }
 
 /**
@@ -576,22 +622,160 @@ export function leaderboard(db) {
     .all();
 }
 
+/** Архив сыгранных партий (последние сверху). */
+export function listArchives(db, limit = 20) {
+  return db
+    .prepare(
+      `SELECT id, archived_at_ms AS archivedAtMs, team_count AS teamCount,
+              scoring_mode AS scoringMode, leaderboard AS leaderboardJson, payload AS payloadJson
+         FROM games_archive ORDER BY id DESC LIMIT ?`
+    )
+    .all(limit)
+    .map((r) => ({
+      id: r.id,
+      archivedAtMs: r.archivedAtMs,
+      teamCount: r.teamCount,
+      scoringMode: r.scoringMode,
+      leaderboard: safeJson(r.leaderboardJson) ?? [],
+      payload: safeJson(r.payloadJson) ?? null,
+    }));
+}
+
+/**
+ * Начать новую партию: финишировавшую игру сохраняем в games_archive и чистим
+ * команды/пакеты/вопросы/ответы/очки; лобби без начатой игры — просто чистим.
+ * Пока игра идёт ('playing') — отказ 409.
+ */
+export function newGame(db, { now = Date.now() } = {}) {
+  const game = getGame(db);
+  if (game.status === 'playing') {
+    throw new GameError('нельзя начать новую игру, пока идёт текущая', { status: 409 });
+  }
+  let archived = null;
+  db.exec('BEGIN');
+  try {
+    if (game.status === 'finished') {
+      const lb = leaderboard(db);
+      const teams = db.prepare('SELECT id, name, position FROM teams ORDER BY position, id').all();
+      const questions = db
+        .prepare(
+          `SELECT q.round_no, q.slot_no, q.text, q.answer, q.accepted_answers, q.commentary,
+                  t.name AS author, q.finalized_at
+             FROM questions q JOIN teams t ON t.id = q.author_team_id
+            ORDER BY q.round_no, q.slot_no`
+        )
+        .all();
+      const payload = {
+        game: {
+          createdAt: game.created_at,
+          teamCount: game.team_count,
+          scoringMode: game.scoring_mode,
+          questionTimeMs: game.question_time_ms,
+          revealMs: game.reveal_ms,
+          finishedAtMs: now,
+        },
+        teams: teams.map((t) => ({ name: t.name, position: t.position })),
+        leaderboard: lb,
+        questions,
+      };
+      const res = db
+        .prepare(
+          `INSERT INTO games_archive (archived_at_ms, team_count, scoring_mode, leaderboard, payload)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(now, game.team_count, game.scoring_mode, JSON.stringify(lb), JSON.stringify(payload));
+      archived = { id: Number(res.lastInsertRowid), leaderboard: lb };
+    }
+    // чистим содержимое партии (порядок важен для FK)
+    db.exec('DELETE FROM score_events');
+    db.exec('DELETE FROM submissions');
+    db.exec('DELETE FROM questions');
+    db.exec('DELETE FROM packages');
+    db.exec('DELETE FROM teams');
+    db.prepare(
+      `UPDATE games SET status = 'questions', team_count = 6,
+         current_round = 0, current_slot = 0, phase = 'question',
+         deadline_at_ms = NULL, phase_started_at_ms = NULL,
+         paused_at_ms = NULL, pause_remaining_ms = NULL
+       WHERE id = ?`
+    ).run(GAME_ID);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return { archived, game: getGame(db) };
+}
+
+/** Публичное состояние для экрана зала (/screen): ответ скрыт до фиксации вопроса. */
+export function publicState(db) {
+  const game = processDue(db);
+  const teams = listTeams(db);
+  const q = getCurrentQuestion(db, game);
+  let question = null;
+  if (q) {
+    const k = q.finalized_at
+      ? db
+          .prepare('SELECT COUNT(*) AS c FROM submissions WHERE question_id = ? AND is_correct = 1')
+          .get(q.id).c
+      : null;
+    question = {
+      round: q.round_no,
+      slot: q.slot_no,
+      number: questionNumber(game, q),
+      total: totalQuestions(game),
+      authorName: q.author_name,
+      text: q.text,
+      finalized: Boolean(q.finalized_at),
+      answer: q.finalized_at ? q.answer : null,
+      accepted: q.finalized_at ? q.accepted_answers : null,
+      commentary: q.finalized_at ? q.commentary : null,
+      k,
+      answering: answeringFor(game.team_count),
+    };
+  }
+  return {
+    status: game.status,
+    game: {
+      status: game.status,
+      teamCount: game.team_count,
+      scoringMode: game.scoring_mode,
+      currentRound: game.current_round,
+      currentSlot: game.current_slot,
+      totalQuestions: totalQuestions(game),
+      ...timingOf(game),
+    },
+    teams: teams.map((t) => ({
+      name: t.name,
+      submitted: t.questions_count === QUESTIONS_PER_TEAM,
+    })),
+    question,
+    leaderboard: leaderboard(db),
+  };
+}
+
 /** Тайминги текущей фазы: остаток времени на ответ / показ ответа. */
 function timingOf(game, now = Date.now()) {
   const playing = game.status === 'playing';
+  const paused = playing && game.paused_at_ms != null;
   return {
     phase: game.phase,
+    paused,
     questionTimeMs: game.question_time_ms,
     revealMs: game.reveal_ms,
     timeLeftMs:
-      playing && game.phase === 'question' && game.deadline_at_ms != null
-        ? Math.max(0, game.deadline_at_ms - now)
+      playing && game.phase === 'question'
+        ? paused
+          ? Math.max(0, game.pause_remaining_ms ?? 0)
+          : game.deadline_at_ms != null
+            ? Math.max(0, game.deadline_at_ms - now)
+            : 0
         : 0,
     revealLeftMs:
       playing && game.phase === 'reveal' && game.phase_started_at_ms != null
         ? Math.max(0, game.phase_started_at_ms + game.reveal_ms - now)
         : 0,
-    deadlineAtMs: game.deadline_at_ms ?? null,
+    deadlineAtMs: paused ? null : game.deadline_at_ms ?? null,
     serverNowMs: now,
   };
 }
@@ -750,6 +934,14 @@ export function adminState(db) {
     },
     canFinalize: game.status === 'playing' && game.phase === 'question' && Boolean(question),
     canNext: game.status === 'playing' && game.phase === 'reveal',
+    canPause:
+      game.status === 'playing' &&
+      game.phase === 'question' &&
+      Boolean(question) &&
+      !question.finalized &&
+      game.paused_at_ms == null,
+    canResume: game.status === 'playing' && game.paused_at_ms != null,
+    archive: listArchives(db),
     teams: teams.map((t) => ({
       id: t.id,
       name: t.name,

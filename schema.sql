@@ -26,7 +26,19 @@ CREATE TABLE IF NOT EXISTS games (
   question_time_ms INTEGER NOT NULL DEFAULT 60000, -- время на ответ (мс)
   reveal_ms INTEGER NOT NULL DEFAULT 8000,         -- показ правильного ответа (мс)
   deadline_at_ms INTEGER,                          -- epoch ms: конец времени на ответ (phase='question')
-  phase_started_at_ms INTEGER                     -- epoch ms: начало фазы (для 'reveal')
+  phase_started_at_ms INTEGER,                    -- epoch ms: начало фазы (для 'reveal')
+  paused_at_ms INTEGER,                           -- epoch ms: когда ведущий поставил вопрос на паузу (NULL — не на паузе)
+  pause_remaining_ms INTEGER                      -- сколько времени на ответ оставалось на момент паузы
+);
+
+-- Архив сыгранных партий: при «Новой игре» финишировавшая партия кладётся сюда.
+CREATE TABLE IF NOT EXISTS games_archive (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  archived_at_ms INTEGER NOT NULL,
+  team_count INTEGER NOT NULL,
+  scoring_mode TEXT NOT NULL,
+  leaderboard TEXT NOT NULL,                      -- JSON: [{ teamId, name, position, points }]
+  payload TEXT NOT NULL                           -- JSON: { game, teams, leaderboard, questions }
 );
 
 -- Присланные командами пакеты (сырьё/мета для админки).

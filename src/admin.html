@@ -86,6 +86,10 @@
         <span id="start-hint" class="muted"></span>
       </div>
       <div id="flash" class="ok" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="new-game-btn" class="secondary" hidden>🏁 Новая игра</button>
+        <span class="muted" id="newgame-hint"></span>
+      </div>
     </div>
 
     <div class="card" id="lobby-box">
@@ -117,6 +121,8 @@
       </table>
       <div class="row" style="margin-top:10px">
         <button id="finalize-btn">Зафиксировать вопрос и начислить очки</button>
+        <button id="pause-btn" class="secondary" hidden>⏸ Пауза</button>
+        <button id="resume-btn" hidden>▶ Продолжить</button>
         <button id="next-btn" class="secondary" hidden>Дальше ▶</button>
         <span class="muted" id="action-hint">Поправки чекбоксами → «Зафиксировать»; по истечении времени вопрос закроется сам</span>
       </div>
@@ -127,6 +133,14 @@
       <table>
         <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
         <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="archive-box" hidden>
+      <h3>Архив партий</h3>
+      <table>
+        <thead><tr><th>Когда</th><th>Команд</th><th>Режим</th><th>Итог</th></tr></thead>
+        <tbody id="archive-body"></tbody>
       </table>
     </div>
   </section>
@@ -146,6 +160,7 @@
   let revealDeadlineLocal = 0;
   let paintInterval = null;
   let manualFinalize = false;
+  let lastPaused = false;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   void esc; // экранирование обязательно для всего, что попадает в innerHTML (данные команд/вопросов)
@@ -228,11 +243,57 @@
     poll();
   });
 
+  $('pause-btn').addEventListener('click', async () => {
+    const { data } = await api('/api/admin/pause', { method: 'POST', body: {} });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = `⏸ Пауза: осталось ${fmt(data.remainingMs)} — ответы не принимаются`;
+    await poll();
+  });
+
+  $('resume-btn').addEventListener('click', async () => {
+    const { data } = await api('/api/admin/resume', { method: 'POST', body: {} });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = `▶ Продолжаем: осталось ${fmt(data.remainingMs)} на ответ`;
+    await poll();
+  });
+
+  $('new-game-btn').addEventListener('click', async () => {
+    const finished = state && state.game.status === 'finished';
+    const msg = finished
+      ? 'Завершённую партию — в архив и сбросить команды/пакеты для новой игры?'
+      : 'Сбросить лобби (команды и пакеты будут удалены)?';
+    if (!confirm(msg)) return;
+    const { data } = await api('/api/admin/new-game', { method: 'POST', body: {} });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = data.archived
+      ? `Партия в архиве (№${data.archived.id}); лобби очищено — команды могут входить заново`
+      : 'Лобби сброшено — команды могут входить заново';
+    overrides = {};
+    lastQuestionId = null;
+    lastKey = null;
+    lastPhase = null;
+    lastPaused = false;
+    manualFinalize = false;
+    await poll();
+  });
+
   // ---- таймер (как в LQUIZ) ----
   function paintTimer() {
     if (!state || state.game.status !== 'playing' || !state.question) return;
     const g = state.game;
     const q = state.question;
+    if (g.paused) {
+      const left = Math.max(0, Number(g.timeLeftMs) || 0);
+      $('timerText').textContent = fmt(left);
+      const pct = totalMs > 0 ? Math.max(0, Math.min(100, (left / totalMs) * 100)) : 0;
+      $('timerFill').style.width = `${pct}%`;
+      $('timerFill').classList.remove('reveal');
+      const low = left <= 5000;
+      $('timerText').classList.toggle('low', low);
+      $('timerFill').classList.toggle('low', low);
+      $('timerLabel').textContent = '⏸ пауза — таймер остановлен';
+      return;
+    }
     if (g.phase === 'question' && !q.finalized) {
       const left = Math.max(0, deadlineLocal - Date.now());
       $('timerText').textContent = fmt(left);
@@ -261,9 +322,22 @@
     $('app').hidden = false;
     const g = st.game;
     const lobby = g.status === 'questions';
+    const paused = Boolean(g.paused);
     $('status-text').textContent = { questions: 'лобби (сбор пакетов)', playing: 'идёт игра', finished: 'игра завершена' }[g.status] || g.status;
     $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` +
-      (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}` : '');
+      (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}${paused ? ' · ⏸ пауза' : ''}` : '');
+    $('new-game-btn').hidden = !(g.status === 'finished' || (lobby && g.teamCount > 0));
+    $('new-game-btn').textContent = g.status === 'finished' ? '🏁 Новая игра (партию в архив)' : 'Сбросить лобби';
+    $('newgame-hint').textContent = g.status === 'finished' ? 'итоги партии сохранятся в архиве' : '';
+
+    // архив партий
+    const archive = st.archive || [];
+    $('archive-box').hidden = archive.length === 0;
+    $('archive-body').innerHTML = archive.map((a) => {
+      const when = new Date(a.archivedAtMs).toLocaleString('ru-RU');
+      const top = (a.leaderboard || []).slice(0, 4).map((r) => `${esc(r.name)} — ${r.points}`).join(' · ');
+      return `<tr><td class="muted">${esc(when)}</td><td>${a.teamCount}</td><td>${esc(a.scoringMode)}</td><td>${top}</td></tr>`;
+    }).join('');
     if (document.activeElement !== $('mode-select')) $('mode-select').value = g.scoringMode;
     if (document.activeElement !== $('qtime-input')) $('qtime-input').value = Math.round(g.questionTimeMs / 1000);
     if (document.activeElement !== $('rtime-input')) $('rtime-input').value = Math.round(g.revealMs / 1000);
@@ -292,26 +366,29 @@
       $('question-box').hidden = true;
       lastPhase = null;
       lastKey = null;
+      lastPaused = false;
       return;
     }
     $('question-box').hidden = false;
     const key = `${q.round}:${q.slot}`;
     const isNew = key !== lastKey;
     const phaseChanged = phase !== lastPhase;
+    const pausedChanged = paused !== lastPaused;
 
-    if (isNew || phaseChanged) {
+    if (isNew || phaseChanged || pausedChanged) {
       if (phase === 'question') {
         totalMs = Number(g.questionTimeMs) || 0;
         deadlineLocal = Date.now() + Math.max(0, Number(g.timeLeftMs) || 0);
       } else {
         revealDeadlineLocal = Date.now() + Math.max(0, Number(g.revealLeftMs) || 0);
-        if (!manualFinalize) {
+        if (phaseChanged && !manualFinalize) {
           $('flash').textContent = `⏰ Время вышло — вопрос закрыт автоматически: k=${q.k} из ${q.answering}`;
         }
       }
     }
     lastPhase = phase;
     lastKey = key;
+    lastPaused = paused;
 
     $('q-head').textContent = `Раунд ${q.round} · слот ${q.slot + 1} · вопрос ${q.number} из ${q.total} · автор: ${q.authorName}`;
     $('q-text').textContent = q.text;
@@ -348,9 +425,13 @@
     $('finalize-btn').disabled = phase !== 'question' || q.finalized;
     $('finalize-btn').hidden = phase === 'reveal';
     $('next-btn').hidden = phase !== 'reveal';
+    $('pause-btn').hidden = !st.canPause;
+    $('resume-btn').hidden = !st.canResume;
     $('action-hint').textContent = phase === 'reveal'
       ? 'Показан правильный ответ; дальше — автоматически по таймеру или кнопкой «Дальше»'
-      : 'Поправки чекбоксами → «Зафиксировать»; по истечении времени вопрос закроется сам';
+      : paused
+        ? '⏸ Пауза: таймер остановлен, ответы не принимаются; «Продолжить» — отсчёт с остатка'
+        : 'Поправки чекбоксами → «Зафиксировать»; по истечении времени вопрос закроется сам';
 
     startPaint();
     paintTimer();

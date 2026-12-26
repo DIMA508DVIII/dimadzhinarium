@@ -17,24 +17,24 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | Файл | Что это |
 |---|---|
 | `RULES.md` | правила: ход игры, таблица очков, требования к вопросам, зачёт LQUIZ |
-| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms), `packages`, `questions` (accepted/rejected, finalized_at), `submissions`, `score_events`, `v_team_totals` |
+| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive`, `packages`, `questions` (accepted/rejected, finalized_at), `submissions`, `score_events`, `v_team_totals` |
 | `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
 | `src/docx_parse.mjs` | разбор DOCX (порт из движка LQUIZ, без зависимостей) |
 | `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
-| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), `teamState`/`adminState`, лидерборд |
-| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/api/*` |
-| `src/client.html`, `src/admin.html` | страницы команды и ведущего |
+| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд |
+| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/screen` — экран зала, `/api/*` |
+| `src/client.html`, `src/admin.html`, `src/screen.html` | страницы команды, ведущего и экран для зала (проектор) |
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 52 теста `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер, HTTP-сервер, HTML-скрипты, миграция БД) |
+| `test/*.test.mjs` | 58 тестов `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер/пауза/новая игра, HTTP-сервер, HTML-скрипты, миграция БД) |
 
 Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
 
 ```bash
-npm test                   # node --test test/*.test.mjs — 52 теста
+npm test                   # node --test test/*.test.mjs — 58 тестов
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
 npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_TG × 6 через HTTP (нужен банк LQUIZ)
@@ -75,6 +75,16 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
   Когда время вышло, вопрос закрывается **автоматически** (серверный таймер + ленивая проверка
   `processDue` на каждом запросе; опоздавшие ответы не принимаются), идёт показ ответа
   `reveal_ms` (по умолчанию 8 с, кнопка «Дальше» у ведущего — досрочно), потом следующий вопрос.
+- **Экран зала `/screen`** — страница для проектора: раунд/номер вопроса, крупный таймер,
+  текст вопроса (автоподгонка шрифта), правильный ответ и комментарий в фазе показа,
+  «верно ответили k из N−1», лидерборд; в лобби — список команд и пакетов. Данные —
+  `GET /api/public/state` (ответ скрыт до фиксации вопроса).
+- **Пауза**: ведущий может поставить вопрос на паузу (`POST /api/admin/pause`) — таймер
+  замирает (остаток в `pause_remaining_ms`), ответы не принимаются; `POST /api/admin/resume`
+  продолжает с остатка. Пауза сохраняется при перезапуске сервера.
+- **Новая игра**: `POST /api/admin/new-game` — завершённая партия уходит в `games_archive`
+  (лидерборд, команды, вопросы), команды/пакеты/ответы/очки очищаются, лобби готово к
+  новой игре; в лобби кнопка просто сбрасывает команды. Архив (последние 20) виден в админке.
 - **JSON-пакет**: `{ "team": "…", "questions": [ { "text", "answer", "accepted_answers", "rejected_answers", "commentary" } ] }`
   (или просто массив вопросов). Хвост «Зачёт: …» в `answer` разбирается как в LQUIZ и сохраняется
   в `accepted_answers`.
@@ -83,8 +93,11 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
   (заголовок `X-Team-Token`); `GET /api/admin/state` (`canFinalize`, `canNext`), `POST /api/admin/start`,
   `POST /api/admin/finalize` (`{ overrides: { teamId: true|false } }` → ответ содержит `phase: 'reveal'`,
   `revealMs`, `revealEndsAtMs`), `POST /api/admin/next` (досрочно закончить показ ответа),
+  `POST /api/admin/pause` / `POST /api/admin/resume` (пауза вопроса и продолжение),
+  `POST /api/admin/new-game` (финиш в архив + сброс лобби),
   `POST /api/admin/settings` (`{ scoringMode, questionTimeMs, revealMs }`, до старта),
-  `GET /api/public/state`, `GET /api/health`.
+  `GET /api/public/state` (статус, таймеры, вопрос/ответ в reveal, лидерборд — для `/screen`),
+  `GET /api/health`.
 
 Смоук на реальных вопросах BINGO_TG (6 команд × 6, через HTTP):
 
@@ -98,7 +111,7 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 - Ботовые команды в лобби: колонка `teams.is_bot` есть, интерфейса/API добавления бота нет.
 - Офлайн-валидатор ботом (формат/дубли/сложность через RAG) — есть только прогон
   `tools/simulate_game.mjs` и валидатор `src/validate_questions.mjs`.
-- Перерывы/паузы и комнаты: одна игра (`games.id = 'main'`) на БД.
+- Комнаты (несколько параллельных игр на одном сервере): одна игра (`games.id = 'main'`) на БД.
 - Картинки и медиа в вопросах: DOCX-картинки не показываются (выдаётся предупреждение).
 - Реалтайм-транспорт: клиент и админка опрашивают состояние раз в 0.5 с (без WebSocket).
 

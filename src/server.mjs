@@ -16,7 +16,11 @@
 //    POST /api/admin/finalize           (admin) { overrides?: { teamId: bool } } → фаза reveal
 //    POST /api/admin/next               (admin) — досрочно закончить показ ответа
 //    POST /api/admin/settings           (admin) { scoringMode?, questionTimeMs?, revealMs? } — до старта
-//    GET  /api/public/state             — статус + лидерборд
+//    POST /api/admin/pause              (admin) — пауза текущего вопроса (таймер замирает)
+//    POST /api/admin/resume             (admin) — снять паузу (отсчёт с остатка)
+//    POST /api/admin/new-game           (admin) — финиш в архив + сброс лобби (или сброс лобби)
+//    GET  /api/public/state             — для экрана зала: статус, таймеры, вопрос (ответ — в reveal), лидерборд
+//    GET  /screen                       — страница для проектора (экран зала)
 //
 //  Таймеры: время вопроса истекло → автозакрытие; показ ответа кончился →
 //  следующий вопрос (setTimeout-планировщик + ленивый processDue на каждом запросе).
@@ -45,7 +49,10 @@ import {
   processDue,
   teamState,
   adminState,
-  leaderboard,
+  publicState,
+  pauseQuestion,
+  resumeQuestion,
+  newGame,
   DEFAULT_QUESTION_TIME_MS,
   DEFAULT_REVEAL_MS,
 } from './game.mjs';
@@ -108,6 +115,7 @@ export function createApp({
   if (serveStatic) {
     pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
     pages.admin = readFileSync(join(__dirname, 'admin.html'), 'utf8');
+    pages.screen = readFileSync(join(__dirname, 'screen.html'), 'utf8');
   }
   const adminTokens = new Set(Array.isArray(adminToken) ? adminToken : [adminToken]);
 
@@ -182,6 +190,10 @@ export function createApp({
       }
       if (method === 'GET' && (path === '/admin' || path === '/admin.html')) {
         sendPage(res, pages.admin);
+        return;
+      }
+      if (method === 'GET' && (path === '/screen' || path === '/screen.html')) {
+        sendPage(res, pages.screen);
         return;
       }
       if (method === 'GET' && path === '/favicon.ico') {
@@ -273,12 +285,30 @@ export function createApp({
         });
         return;
       }
-      if (method === 'GET' && path === '/api/public/state') {
+      if (method === 'POST' && path === '/api/admin/pause') {
+        requireAdmin(req, url);
+        const result = pauseQuestion(db);
+        sendJson(res, 200, { ok: true, remainingMs: result.remainingMs });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/resume') {
+        requireAdmin(req, url);
+        const result = resumeQuestion(db);
+        sendJson(res, 200, { ok: true, remainingMs: result.remainingMs });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/new-game') {
+        requireAdmin(req, url);
+        const result = newGame(db);
         sendJson(res, 200, {
           ok: true,
-          status: getGame(db).status,
-          leaderboard: leaderboard(db),
+          archived: result.archived ? { id: result.archived.id } : null,
+          status: result.game.status,
         });
+        return;
+      }
+      if (method === 'GET' && path === '/api/public/state') {
+        sendJson(res, 200, { ok: true, ...publicState(db) });
         return;
       }
 
@@ -329,6 +359,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   server.listen(port, host, () => {
     console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
     console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
+    console.log(`              http://${host}:${port}/screen — экран зала (проектор)`);
     console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'}`);
     console.log(
       `Таймер: вопрос ${questionTimeMs / 1000} с, показ ответа ${revealMs / 1000} с ` +

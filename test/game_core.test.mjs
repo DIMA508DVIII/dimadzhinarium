@@ -18,6 +18,11 @@ import {
   updateSettings,
   advanceAfterReveal,
   processDue,
+  pauseQuestion,
+  resumeQuestion,
+  newGame,
+  listArchives,
+  publicState,
 } from '../src/game.mjs';
 import { scoreQuestion } from '../src/scoring.mjs';
 
@@ -307,4 +312,125 @@ test('настройки таймера и режима (до старта): upd
   startGame(db);
   assert.throws(() => updateSettings(db, { questionTimeMs: 30000 }), /только до старта/);
   assert.equal(getGame(db).question_time_ms, 30000);
+});
+
+
+test('пауза: таймер замирает, ответы не принимаются, продолжение с остатка', () => {
+  const { db, teams } = setup(3);
+  startGame(db);
+  const game = getGame(db);
+  const t0 = game.deadline_at_ms - game.question_time_ms;
+  // пауза через 10 с после старта → осталось 50 с
+  const p = pauseQuestion(db, { now: t0 + 10000 });
+  assert.equal(p.remainingMs, 50000);
+  let g = getGame(db);
+  assert.equal(g.phase, 'question');
+  assert.ok(g.paused_at_ms != null);
+  assert.equal(g.deadline_at_ms, null);
+  // время «идёт» далеко вперёд — вопрос не закрывается, пока пауза
+  g = processDue(db, t0 + 10 * 60000);
+  assert.equal(g.phase, 'question');
+  assert.equal(getCurrentQuestion(db).finalized_at, null);
+  // ответ на паузе — отказ 409
+  assert.throws(() => submitAnswer(db, teams[1].token, 'Ответ-Команда 1-1'), /пауза/);
+  // состояние админки и тайминги
+  const st = adminState(db);
+  assert.equal(st.game.paused, true);
+  assert.equal(st.game.timeLeftMs, 50000);
+  assert.equal(st.game.deadlineAtMs, null);
+  assert.equal(st.canPause, false);
+  assert.equal(st.canResume, true);
+  // продолжить через 2 минуты — дедлайн = now + остаток
+  const t1 = t0 + 120000;
+  const r = resumeQuestion(db, { now: t1 });
+  assert.equal(r.remainingMs, 50000);
+  g = getGame(db);
+  assert.equal(g.paused_at_ms, null);
+  assert.equal(g.deadline_at_ms, t1 + 50000);
+  // ответ снова принимается
+  assert.doesNotThrow(() => submitAnswer(db, teams[1].token, 'Ответ-Команда 1-1'));
+  // повторная пауза/резюме — ошибки
+  pauseQuestion(db, { now: t1 + 1000 });
+  assert.throws(() => pauseQuestion(db, { now: t1 + 2000 }), /уже на паузе/);
+  resumeQuestion(db, { now: t1 + 3000 });
+  assert.throws(() => resumeQuestion(db, { now: t1 + 4000 }), /не пауза/);
+  // на паузе можно зафиксировать вопрос — пауза снимается
+  pauseQuestion(db, { now: t1 + 5000 });
+  finalizeQuestion(db, { now: t1 + 6000 });
+  g = getGame(db);
+  assert.equal(g.phase, 'reveal');
+  assert.equal(g.paused_at_ms, null);
+});
+
+test('новая игра: финиш в архив, лобби сбрасывается и можно играть заново', () => {
+  const { db } = setup(3);
+  startGame(db);
+  // пока идёт игра — нельзя
+  assert.throws(() => newGame(db), /пока идёт текущая/);
+  // доиграть все 18 вопросов
+  for (let i = 0; i < 18; i += 1) {
+    finalizeQuestion(db);
+    advanceAfterReveal(db, { force: true });
+  }
+  assert.equal(getGame(db).status, 'finished');
+  const res = newGame(db);
+  assert.ok(res.archived && res.archived.id >= 1);
+  assert.equal(res.game.status, 'questions');
+  assert.equal(res.game.current_round, 0);
+  assert.equal(res.game.paused_at_ms, null);
+  assert.equal(listTeams(db).length, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM questions').get().c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM submissions').get().c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM score_events').get().c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM packages').get().c, 0);
+  const arch = listArchives(db);
+  assert.equal(arch.length, 1);
+  assert.equal(arch[0].teamCount, 3);
+  assert.equal(arch[0].scoringMode, 'normal');
+  assert.equal(arch[0].leaderboard.length, 3);
+  assert.ok(arch[0].archivedAtMs > 0);
+  assert.equal(arch[0].payload.questions.length, 18);
+  // заново: команды входят, присылают пакеты, игра стартует
+  const fresh = [];
+  for (const name of ['Новая 1', 'Новая 2', 'Новая 3']) {
+    const j = joinTeam(db, name);
+    fresh.push(j);
+    submitJson(db, j.token, mkQuestions(name));
+  }
+  const g = startGame(db);
+  assert.equal(g.status, 'playing');
+  assert.equal(g.team_count, 3);
+  // сброс лобби без сыгранной партии — архив не растёт
+  const { db: db2 } = setup(2);
+  const r2 = newGame(db2);
+  assert.equal(r2.archived, null);
+  assert.equal(listTeams(db2).length, 0);
+  assert.equal(listArchives(db2).length, 0);
+});
+
+test('publicState: экран зала — ответ скрыт до фиксации, пауза видна', () => {
+  const { db, teams } = setup(3);
+  startGame(db);
+  let ps = publicState(db);
+  assert.equal(ps.status, 'playing');
+  assert.equal(ps.question.answer, null);
+  assert.equal(ps.question.finalized, false);
+  assert.ok(ps.question.text.length > 0);
+  assert.equal(ps.question.authorName, teams[0].name);
+  assert.equal(ps.game.paused, false);
+  assert.equal(ps.game.totalQuestions, 18);
+  assert.equal(ps.teams.length, 3);
+  const game = getGame(db);
+  const t0 = game.deadline_at_ms - game.question_time_ms;
+  pauseQuestion(db, { now: t0 + 5000 });
+  ps = publicState(db);
+  assert.equal(ps.game.paused, true);
+  assert.equal(ps.game.timeLeftMs, 55000);
+  resumeQuestion(db, { now: t0 + 6000 });
+  finalizeQuestion(db);
+  ps = publicState(db);
+  assert.equal(ps.question.finalized, true);
+  assert.ok(ps.question.answer);
+  assert.equal(ps.question.k, 0);
+  assert.equal(ps.question.answering, 2);
 });

@@ -16,6 +16,8 @@ const MIGRATIONS = [
   ['games', 'reveal_ms', 'INTEGER NOT NULL DEFAULT 8000'],
   ['games', 'deadline_at_ms', 'INTEGER'],
   ['games', 'phase_started_at_ms', 'INTEGER'],
+  ['games', 'paused_at_ms', 'INTEGER'],
+  ['games', 'pause_remaining_ms', 'INTEGER'],
   ['teams', 'token', 'TEXT'],
   ['teams', 'created_at', 'TEXT'],
   ['questions', 'submitted_at', 'TEXT'],
