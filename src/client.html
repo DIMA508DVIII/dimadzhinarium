@@ -225,6 +225,9 @@
     $('badge').hidden = true;
     $('join-error').textContent = msg;
     $('room-line').textContent = `Комната: ${ROOM}${ROOM === 'main' ? '' : ` (адрес /r/${ROOM})`}`;
+    // ?team=Имя — предзаполнить название команды (ссылки из админки/QR, Android-клиент)
+    const urlTeam = new URLSearchParams(location.search).get('team');
+    if (urlTeam && !$('join-name').value) $('join-name').value = urlTeam.trim().slice(0, 40);
   }
 
   function renderError(el, data) {

@@ -29,6 +29,10 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `src/game.mjs` | логика: комнаты (`ensureRoom`, `createRoom`, `listRooms`; у всех функций параметр `room`, по умолчанию `main`), лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд, картинки-раздатки (DOCX/JSON → media-каталог), `submitAnswer(…, {pass})`, боты (`addBotTeams`, `removeBotTeam`) |
 | `src/server.mjs` | HTTP-сервер: `/` и `/r/<код>` — команда, `/admin?room=…` — админка, `/screen?room=…` — экран зала, `/media/<файл>` — картинки, `/api/*`, SSE `/api/*/events`, комнаты (`/api/rooms`), боты (`/api/admin/bots`) |
 | `src/client.html`, `src/admin.html`, `src/screen.html` | страницы команды, ведущего и экран для зала (проектор) |
+| `android/app/` | Android-клиент команды (WebView вокруг `/r/<комната>?team=…`): адрес сервера, комната, название команды |
+| `android/host/` | Android-хост: сервер на телефоне (встроенный Node.js, исходники `src/` + `schema.sql`; банк не входит — ботов нет) |
+| `android/host/build_runtime.sh` | сборка runtime хоста: Termux Node → `jniLibs`, исходники сервера → `assets/server` (генерируется, в git не идёт) |
+| `android/README.md` | Android-приложения: устройство, сборка (`gradle :app:assembleRelease`, `:host:assembleRelease`), использование |
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
@@ -67,6 +71,8 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 - **Команда**: открывает `http://<host>:<port>/` (комната `main`) или `http://<host>:<port>/r/<код>`
   → вводит название → вставляет JSON пакета в поле или импортирует `.docx`
   (разбор как в LQUIZ: `Вопрос N.` / `Ответ:` / `Зачёт:` / `Комментарий:`).
+  Параметр `?team=Имя` в адресе предзаполняет название команды на форме входа
+  (ссылки из чата/QR и Android-клиент).
   Пакет проверяется валидатором (ровно 6 вопросов, требования [`RULES.md`](RULES.md)); ошибки
   показываются списком, пакет можно переотправить до старта.
 - **Админ**: `http://<host>:<port>/admin?token=<ADMIN_TOKEN>` — видит команды, статус пакетов
@@ -141,6 +147,38 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 # → 36 вопросов, k 1..4, статус finished, сумма очков сходится (270 == 270)
 ```
 
+## Android (APK): клиент и хост
+
+Как в LQUIZ, два приложения в `android/` (исходники в репозитории, собранные APK — нет):
+
+- **Клиент команды** (`com.dimadzhinarium.mobile`, `android/app`): WebView вокруг
+  страницы команды. Поля «Адрес сервера», «Комната» (по умолчанию `main`), «Название
+  команды» → открывает `/r/<комната>?team=<команда>`; есть «Открыть в браузере» и
+  «Вставить ссылку из буфера» (разбирает `/r/<код>?team=…` и `?room=`). Без внешних
+  зависимостей; собранный `app-release.apk` — 18.8 КБ.
+- **Хост на телефоне** (`com.dimadzhinarium.host`, `android/host`): запускает сервер
+  «Димаджинариума» прямо на Android — встроенный Node.js (Termux `nodejs-lts 24.24.0`
+  arm64, `libdimnode.so` + его `.so` в `jniLibs`), исходники `src/` + `schema.sql` в
+  `assets/server`; `DIM_DB=<filesDir>/host/dimadzhinarium.db`, `DIM_MEDIA_DIR=…/media`,
+  `PORT` (3010), `ADMIN_TOKEN` (генерируется на телефоне). Банк LQUIZ в APK **не
+  входит**, поэтому ботовые команды отвечают 409 — играют люди (3…7 команд заходят
+  по Wi-Fi/hotspot на `http://IP:3010/` со своих телефонов/браузеров). В приложении:
+  запуск/остановка (foreground-сервис с wake-lock), адреса для игроков, лог, кнопки
+  «Админка ведущего», «Экран зала», «Страница команды» — открываются внутри
+  приложения (`WebActivity`), чтобы хост оставался foreground (OnePlus/OxygenOS
+  морозит фоновые процессы). Собранный `host-release.apk` — 34.3 МБ.
+- Сборка: `bash android/host/build_runtime.sh` (нужны `patchelf`, `curl`, `dpkg-deb`),
+  затем `JAVA_HOME=… ANDROID_HOME=… gradle :app:assembleRelease :host:assembleRelease`
+  (JDK 21 с `jlink`, Android SDK 34, Gradle 8.7 / AGP 8.5.2); `release` подписан
+  debug-ключом (sideload). Подробности и инструкция по игре — `android/README.md`.
+- Проверено без телефона (устройство не подключено): `BUILD SUCCESSFUL`; badging
+  (`package`, `minSdk 24`, `targetSdk 34`, `native-code: arm64-v8a` у хоста), подпись
+  v2 `Verifies`; в APK хоста — 13 файлов `assets/server` и 10 `.so`; распакованные
+  ассеты хоста запущены на Node: `/api/health` ок, вход 3 команд и пакеты, `POST
+  /api/admin/start` → `playing`, `/`, `/admin`, `/screen`, `/r/main` — 200,
+  `GET /api/public/events` — `text/event-stream` + `data:`, боты — 409
+  «банк LQUIZ не найден».
+
 ## Валидатор: дубли против банка и сложность
 
 `node src/validate_questions.mjs [--bank <файл> | --no-bank] data/questions.sample.json` (или `npm run validate`).
@@ -161,6 +199,8 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 
 - LLM/RAG-проверка однозначности вопросов и сложности моделью — сейчас эвристика сложности
   и проверка дублей против банка (`src/bank_check.mjs`), без вызова модели.
+- В Android-хосте нет банка LQUIZ (APK ~34 МБ, банк не входит) → ботовые команды
+  в нём недоступны; на настольном сервере всё как раньше (`DIM_BANK_DB`).
 - Боты не отвечают сами (только авторские вопросы из банка); авто-ответы бота в игре — не сделаны.
 - Транспорт — SSE (не WebSocket); этого достаточно для состояния в реальном времени.
 
