@@ -2,11 +2,17 @@
 //  validate_questions.mjs — проверка пакета вопросов команды
 //  «Димаджинариума» (заготовка M0).
 //
-//  Требования к вопросу (от ведущего):
-//    • форма ответа задана: exact (точный ответ) | surname (зачёт по
-//      фамилии) | pair (конструкция «альфа X / бета Y»);
+//  Зачёт — как в LQUIZ (см. src/answer_clean.mjs):
+//    • answer — основной ответ (точная форма; хвост «Зачёт: …» допустим и
+//      разбирается так же, как в LQUIZ);
+//    • accepted_answers — альтернативы через «;» (или «,», как в LQUIZ);
+//    • rejected_answers — что не засчитывать (необязательно).
+//
+//  Требования ведущего:
+//    • форма ответа задана: точный ответ, зачёт по фамилии (accepted_answers
+//      или «Зачёт: Фамилия»), пары «альфа/бета» (оба порядка в зачёте);
 //    • нежелательно: «ответьте максимально точно, что произошло»,
-//      «все синонимичные ответы» и т. п. — форма не задана;
+//      «все синонимичные ответы» — форма не задана;
 //    • у команды до 6 вопросов, без дублей текста.
 //
 //  CLI: node src/validate_questions.mjs data/questions.sample.json
@@ -14,18 +20,23 @@
 // ===================================================================
 
 import { readFileSync } from 'node:fs';
+import { cleanStoredAnswer, mainAnswerFrom, zachetFromAnswer } from './answer_clean.mjs';
 
-export const ANSWER_TYPES = ['exact', 'surname', 'pair'];
 export const MAX_QUESTIONS = 6;
 export const MIN_TEXT_LEN = 15;
+export const TEAMS_MIN = 3;
+export const TEAMS_MAX = 7;
 
-// Формулировки, которые запрещают «расплывчатую» форму ответа.
+// Формулировки, которые означают «форма ответа не задана».
 const BANNED_PATTERNS = [
   { re: /максимально\s+точно/i, why: '«ответьте максимально точно» — форма ответа не задана' },
   { re: /синонимичн/i, why: '«все синонимичные ответы» — форма ответа не задана' },
   { re: /все\s+синоним/i, why: '«все синонимы» — форма ответа не задана' },
   { re: /любые\s+(синоним|вариант|формулировк)/i, why: 'зачёт надо перечислить явно' },
 ];
+
+// «или» как отдельное слово: \\b в JS не работает с кириллицей.
+const ILI = /(?<![а-яёa-z])или(?![а-яёa-z])/i;
 
 /** Нормализация текста для сравнения дублей. */
 export function normText(value) {
@@ -36,59 +47,65 @@ export function normText(value) {
     .trim();
 }
 
+/**
+ * Альтернативы зачёта вопроса в формате LQUIZ:
+ * хвост «Зачёт: …» из answer + поле accepted_answers (строка через «;»/«,» или массив).
+ */
+export function acceptedOf(q) {
+  const out = [];
+  const z = zachetFromAnswer(q?.answer);
+  if (z) out.push(...z.split(';').map((t) => t.trim()).filter(Boolean));
+  const raw = q?.accepted_answers ?? q?.accepted ?? q?.zachet;
+  if (Array.isArray(raw)) {
+    out.push(...raw.map((x) => cleanStoredAnswer(x)).filter(Boolean));
+  } else if (typeof raw === 'string') {
+    out.push(
+      ...raw
+        .split(/[;,]/)
+        .map((x) => cleanStoredAnswer(x))
+        .filter(Boolean)
+    );
+  }
+  return [...new Set(out)];
+}
+
 /** Проверка одного вопроса; возвращает массив сообщений об ошибках. */
 export function validateQuestion(q) {
   const errors = [];
   if (!q || typeof q !== 'object') return ['вопрос не объект'];
   const text = String(q.text ?? '').trim();
   const answer = String(q.answer ?? '').trim();
-  const type = q.answer_type;
 
   if (text.length < MIN_TEXT_LEN) {
     errors.push(`текст вопроса короче ${MIN_TEXT_LEN} символов`);
   }
-  if (!answer) errors.push('пустой answer');
-  if (!ANSWER_TYPES.includes(type)) {
-    errors.push(`answer_type должен быть одним из: ${ANSWER_TYPES.join(', ')}`);
+  if (!answer) {
+    errors.push('пустой answer');
+    return errors;
   }
   for (const { re, why } of BANNED_PATTERNS) {
     if (re.test(text) || re.test(answer)) errors.push(why);
   }
 
-  const acceptedGiven = q.accepted !== undefined;
-  if (acceptedGiven && !Array.isArray(q.accepted)) {
-    errors.push('accepted должен быть массивом строк');
-  }
-  const accepted = Array.isArray(q.accepted)
-    ? q.accepted.map((x) => String(x).trim()).filter(Boolean)
-    : [];
-
-  if (type === 'surname') {
-    if (accepted.length === 0) {
-      errors.push('answer_type=surname требует accepted — варианты зачёта по фамилии');
-    }
-    for (const v of accepted) {
-      if (v.split(/\s+/).length > 3) {
-        errors.push(`зачёт по фамилии слишком длинный: «${v}»`);
-      }
-      if (/\bили\b|,/i.test(v)) {
-        errors.push(`зачёт по фамилии — одна строка без «или» и запятых: «${v}»`);
-      }
-    }
+  const main = mainAnswerFrom(answer);
+  if (!main) errors.push('пустой основной ответ (после «Зачёт:»/«Комментарий:»)');
+  if (ILI.test(main)) {
+    errors.push('варианты ответа перечисляйте через accepted_answers / «Зачёт:», а не «или»');
   }
 
-  if (type === 'pair') {
-    if (accepted.length < 2) {
-      errors.push('answer_type=pair требует accepted ≥ 2 (порядки «альфа/бета» или явные пары)');
-    }
+  const acceptedRaw = q.accepted_answers ?? q.accepted ?? q.zachet;
+  if (
+    acceptedRaw !== undefined &&
+    acceptedRaw !== null &&
+    typeof acceptedRaw !== 'string' &&
+    !Array.isArray(acceptedRaw)
+  ) {
+    errors.push('accepted_answers должен быть строкой через «;» (как в LQUIZ) или массивом');
   }
-
-  if (type === 'exact' && accepted.length > 0) {
-    if (!accepted.some((v) => normText(v) === normText(answer))) {
-      errors.push('accepted для exact не содержит сам answer');
-    }
+  const accepted = acceptedOf(q);
+  if (accepted.length > 0 && accepted.some((a) => ILI.test(a))) {
+    errors.push('в зачёте «или» — разделяйте варианты «;»');
   }
-
   return errors;
 }
 

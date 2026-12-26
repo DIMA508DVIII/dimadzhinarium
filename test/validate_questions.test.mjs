@@ -1,29 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validatePackage, validateQuestion } from '../src/validate_questions.mjs';
+import {
+  acceptedOf,
+  validatePackage,
+  validateQuestion,
+} from '../src/validate_questions.mjs';
 
 const goodExact = {
   text: 'Этот город стоит на реке Преголе и был основан в 1255 году. Назовите город.',
-  answer: 'Калининград',
-  answer_type: 'exact',
-  accepted: ['Калининград'],
+  answer: 'Калининград.',
+  commentary: 'До 1946 года — Кёнигсберг.',
 };
 const goodSurname = {
   text: 'Кто написал роман в стихах «Евгений Онегин»?',
   answer: 'Пушкин',
-  answer_type: 'surname',
-  accepted: ['Пушкин', 'Александр Сергеевич Пушкин'],
+  accepted_answers: 'Пушкин; Александр Сергеевич Пушкин',
 };
 const goodPair = {
   text: 'В этом словосочетании первое слово начинается на «альфа», второе — на «бета». Назовите его.',
-  answer: 'Альфа — X, Бета — Y',
-  answer_type: 'pair',
-  accepted: ['X, Y', 'Y, X'],
+  answer: 'X и Y',
+  accepted_answers: 'X и Y; Y и X',
+};
+const goodZachetTail = {
+  text: 'Первопечатник на Руси. Назовите фамилию.',
+  answer: 'Иван Фёдоров. Зачёт: Фёдоров',
 };
 
 test('корректные вопросы проходят', () => {
-  for (const q of [goodExact, goodSurname, goodPair]) {
-    assert.deepEqual(validateQuestion(q), [], JSON.stringify(q.answer_type));
+  for (const q of [goodExact, goodSurname, goodPair, goodZachetTail]) {
+    assert.deepEqual(validateQuestion(q), [], q.answer);
   }
 });
 
@@ -34,30 +39,32 @@ test('запрещённые формулировки ловятся', () => {
   assert.ok(validateQuestion(q2).some((e) => e.includes('синонимичн')));
 });
 
-test('surname требует accepted', () => {
-  const q = { ...goodSurname, accepted: [] };
-  assert.ok(validateQuestion(q).some((e) => e.includes('accepted')));
+test('«или» в основном ответе — ошибка (нужен зачёт)', () => {
+  const q = { ...goodExact, answer: 'Калининград или Кёнигсберг' };
+  assert.ok(validateQuestion(q).some((e) => e.includes('или')));
 });
 
-test('pair требует два варианта порядка', () => {
-  const q = { ...goodPair, accepted: ['X, Y'] };
-  assert.ok(validateQuestion(q).some((e) => e.includes('accepted ≥ 2')));
+test('accepted_answers неверного типа — ошибка', () => {
+  const q = { ...goodSurname, accepted_answers: 42 };
+  assert.ok(validateQuestion(q).some((e) => e.includes('accepted_answers')));
 });
 
-test('exact с accepted без самого answer — ошибка', () => {
-  const q = { ...goodExact, accepted: ['Другой город'] };
-  assert.ok(validateQuestion(q).some((e) => e.includes('не содержит сам answer')));
-});
-
-test('answer_type обязателен и из списка', () => {
-  const q = { text: goodExact.text, answer: 'Калининград' };
-  assert.ok(validateQuestion(q).some((e) => e.includes('answer_type')));
-  const q2 = { ...goodExact, answer_type: 'free' };
-  assert.ok(validateQuestion(q2).some((e) => e.includes('answer_type')));
+test('acceptedOf: зачёт из хвоста «Зачёт:» и из accepted_answers (как в LQUIZ)', () => {
+  assert.deepEqual(acceptedOf(goodZachetTail), ['Фёдоров']);
+  assert.deepEqual(acceptedOf(goodSurname), ['Пушкин', 'Александр Сергеевич Пушкин']);
+  assert.deepEqual(acceptedOf(goodPair), ['X и Y', 'Y и X']);
+  // массив тоже принимается
+  assert.deepEqual(acceptedOf({ ...goodExact, accepted: ['Калининград', 'Кёнигсберг'] }), [
+    'Калининград',
+    'Кёнигсберг',
+  ]);
 });
 
 test('пакет: до 6 вопросов, без дублей текста', () => {
-  const qs = Array.from({ length: 7 }, (_, i) => ({ ...goodExact, text: `${goodExact.text} (вариант ${i + 1})` }));
+  const qs = Array.from({ length: 7 }, (_, i) => ({
+    ...goodExact,
+    text: `${goodExact.text} (вариант ${i + 1})`,
+  }));
   const over = validatePackage({ team: 'Команда 1', questions: qs });
   assert.ok(over.errors.some((e) => e.includes('> 6')));
 

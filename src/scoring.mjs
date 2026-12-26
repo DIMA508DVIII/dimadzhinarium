@@ -1,21 +1,38 @@
 // ===================================================================
-//  scoring.mjs — начисление очков в «Димаджинариуме» (заготовка M0).
+//  scoring.mjs — начисление очков в «Димаджинариуме».
 //
-//  В игре 6 команд. На вопрос автора отвечают 5 остальных команд.
-//  k — сколько из пяти ответили ВЕРНО:
-//     k = 5 или k = 0 → очков не получает никто (слишком легко / слишком сложно);
-//     1 ≤ k ≤ 4       → каждая верная команда получает (5 − k), автор — k.
-//  Инвариант при 1 ≤ k ≤ 4: очки верной команды + очки автора = 5.
+//  В игре от 3 до 7 команд (TEAMS_MIN..TEAMS_MAX). На вопрос автора
+//  отвечают все остальные команды: answering = N − 1.
+//  k — сколько из answering ответили ВЕРНО:
+//     k = answering или k = 0 → очков не получает никто (слишком легко / сложно);
+//     1 ≤ k ≤ answering−1     → каждая верная команда получает (answering − k),
+//                                автор — k.
+//  Инвариант при 1 ≤ k ≤ answering−1:
+//     очки верной команды + очки автора = answering.
+//  Для 6 команд (answering = 5) — исходная таблица: 4/1, 3/2, 2/3, 1/4.
 // ===================================================================
 
-export const TEAMS = 6;
+export const TEAMS_MIN = 3;
+export const TEAMS_MAX = 7;
+export const TEAMS = 6; // исходные правила — 6 команд
 export const ANSWERING = TEAMS - 1; // 5 команд отвечают на чужой вопрос
+
+/** Сколько команд отвечают на вопрос при N командах в игре (N−1). */
+export function answeringFor(teams) {
+  if (!Number.isInteger(teams) || teams < TEAMS_MIN || teams > TEAMS_MAX) {
+    throw new RangeError(`teams должно быть целым ${TEAMS_MIN}…${TEAMS_MAX}, получено ${teams}`);
+  }
+  return teams - 1;
+}
 
 /**
  * Очки за один вопрос по числу верных ответов k (0…answering).
  * @returns {{correctCount:number, perCorrectTeam:number, author:number, total:number}}
  */
 export function scoreQuestion(k, answering = ANSWERING) {
+  if (!Number.isInteger(answering) || answering < TEAMS_MIN - 1) {
+    throw new RangeError(`answering должно быть целым ≥ ${TEAMS_MIN - 1}, получено ${answering}`);
+  }
   if (!Number.isInteger(k) || k < 0 || k > answering) {
     throw new RangeError(`k должно быть целым 0…${answering}, получено ${k}`);
   }
@@ -29,6 +46,11 @@ export function scoreQuestion(k, answering = ANSWERING) {
     author: k,
     total: k * perCorrectTeam + k,
   };
+}
+
+/** То же по числу команд в игре: scoreQuestionForTeams(k, teams). */
+export function scoreQuestionForTeams(k, teams) {
+  return scoreQuestion(k, answeringFor(teams));
 }
 
 /** Вся таблица начисления — для документов и проверок. */
