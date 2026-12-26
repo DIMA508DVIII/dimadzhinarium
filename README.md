@@ -17,16 +17,16 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | Файл | Что это |
 |---|---|
 | `RULES.md` | правила: ход игры, таблица очков, требования к вопросам, зачёт LQUIZ |
-| `src/scoring.mjs` | `scoreQuestion(k, answering)`, `scoreQuestionForTeams(k, teams)`, `awardQuestion`, `answeringFor` (3…7 команд) |
+| `src/scoring.mjs` | `scoreQuestion(k, answering, mode)`, `scoreQuestionForTeams(k, teams, mode)`, `awardQuestion`, `answeringFor` (3…7 команд; режимы `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
 | `schema.sql` | SQLite: `teams` (+position, is_bot), `games` (team_count 3..7), `questions` (accepted/rejected), `submissions`, `score_events`, `v_team_totals` |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 26 тестов `node:test` |
+| `test/*.test.mjs` | 30 тестов `node:test` |
 
 ```bash
 cd dimadzhinarium
-npm test                   # node --test test/*.test.mjs — 26 тестов
+npm test                   # node --test test/*.test.mjs — 30 тестов
 npm run validate           # валидатор на data/questions.sample.json → ✅
 ```
 
@@ -36,6 +36,8 @@ npm run validate           # валидатор на data/questions.sample.json 
 2. **Бот** — офлайн-валидатор присланных вопросов; дополнительно в игру можно добавлять ботовые команды.
 3. **Зачёт** — как в LQUIZ (`answer` + `accepted_answers`/`rejected_answers`, нормализация LQUIZ).
 4. **Порядок вопросов** — в раунде r слот i = вопрос №r команды с позицией i (1-й от первой, 2-й от второй…).
+5. **Режим «хардкор»** — дополнительно к обычному: автор получает столько же, сколько верная команда
+   (`answering − k`); `k = 0` и `k = answering` — никому. Выбирается на игру (`games.scoring_mode`).
 
 ## План и переиспользование LQUIZ
 

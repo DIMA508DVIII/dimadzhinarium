@@ -44,6 +44,28 @@
 Реализация формулы — `src/scoring.mjs` (`scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`,
 `answeringFor`), таблица и инварианты закреплены тестами `test/scoring.test.mjs`.
 
+## Режим «хардкор» (`scoring_mode: "hardcore"`)
+
+Правила те же, кроме очков автора: **автор получает столько же, сколько верная команда**
+(`answering − k`), а не `k`.
+
+Для 6 команд (N=6, answering=5):
+
+| k | верной команде | автору | всего |
+|---|---|---|---|
+| 0 | 0 | 0 | 0 |
+| 1 | 4 | 4 | 8 |
+| 2 | 3 | 3 | 9 |
+| 3 | 2 | 2 | 8 |
+| 4 | 1 | 1 | 5 |
+| 5 | 0 | 0 | 0 |
+
+- При `k = N−1` и `k = 0` — по-прежнему никому.
+- При `1 ≤ k ≤ N−2`: верной команде и автору — `(N−1) − k` (в хардкоре `perCorrectTeam == author`).
+- Режим выбирается на игру: `games.scoring_mode` = `'normal'` (по умолчанию) | `'hardcore'`;
+  `scoreQuestion(k, answering, mode)`, `scoreQuestionForTeams(k, teams, mode)`,
+  `awardQuestion(k, { …, mode })`.
+
 ## Требования к вопросам
 
 **Зачёт — как в LQUIZ** (`src/answer_clean.mjs`, порт `improved/src/answer_clean.ts`):

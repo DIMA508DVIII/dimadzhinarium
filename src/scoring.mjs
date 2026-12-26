@@ -10,12 +10,26 @@
 //  Инвариант при 1 ≤ k ≤ answering−1:
 //     очки верной команды + очки автора = answering.
 //  Для 6 команд (answering = 5) — исходная таблица: 4/1, 3/2, 2/3, 1/4.
+//
+//  Режимы (mode, games.scoring_mode):
+//    'normal'   — автор получает k (очки верной команды + автора = answering);
+//    'hardcore' — автор получает столько же, сколько верная команда:
+//                 answering − k (k=1: 4/4, k=2: 3/3, k=3: 2/2, k=4: 1/1;
+//                 k=0 и k=answering — по-прежнему 0).
 // ===================================================================
 
 export const TEAMS_MIN = 3;
 export const TEAMS_MAX = 7;
 export const TEAMS = 6; // исходные правила — 6 команд
 export const ANSWERING = TEAMS - 1; // 5 команд отвечают на чужой вопрос
+export const MODES = ['normal', 'hardcore'];
+export const DEFAULT_MODE = 'normal';
+
+function assertMode(mode) {
+  if (!MODES.includes(mode)) {
+    throw new RangeError(`mode должен быть одним из: ${MODES.join(', ')}, получено ${mode}`);
+  }
+}
 
 /** Сколько команд отвечают на вопрос при N командах в игре (N−1). */
 export function answeringFor(teams) {
@@ -27,9 +41,11 @@ export function answeringFor(teams) {
 
 /**
  * Очки за один вопрос по числу верных ответов k (0…answering).
+ * @param {'normal'|'hardcore'} [mode='normal']
  * @returns {{correctCount:number, perCorrectTeam:number, author:number, total:number}}
  */
-export function scoreQuestion(k, answering = ANSWERING) {
+export function scoreQuestion(k, answering = ANSWERING, mode = DEFAULT_MODE) {
+  assertMode(mode);
   if (!Number.isInteger(answering) || answering < TEAMS_MIN - 1) {
     throw new RangeError(`answering должно быть целым ≥ ${TEAMS_MIN - 1}, получено ${answering}`);
   }
@@ -40,24 +56,25 @@ export function scoreQuestion(k, answering = ANSWERING) {
     return { correctCount: k, perCorrectTeam: 0, author: 0, total: 0 };
   }
   const perCorrectTeam = answering - k;
+  const author = mode === 'hardcore' ? perCorrectTeam : k;
   return {
     correctCount: k,
     perCorrectTeam,
-    author: k,
-    total: k * perCorrectTeam + k,
+    author,
+    total: k * perCorrectTeam + author,
   };
 }
 
-/** То же по числу команд в игре: scoreQuestionForTeams(k, teams). */
-export function scoreQuestionForTeams(k, teams) {
-  return scoreQuestion(k, answeringFor(teams));
+/** То же по числу команд в игре: scoreQuestionForTeams(k, teams[, mode]). */
+export function scoreQuestionForTeams(k, teams, mode = DEFAULT_MODE) {
+  return scoreQuestion(k, answeringFor(teams), mode);
 }
 
 /** Вся таблица начисления — для документов и проверок. */
-export function scoringTable(answering = ANSWERING) {
+export function scoringTable(answering = ANSWERING, mode = DEFAULT_MODE) {
   return Array.from({ length: answering + 1 }, (_, k) => ({
     k,
-    ...scoreQuestion(k, answering),
+    ...scoreQuestion(k, answering, mode),
   }));
 }
 
@@ -69,8 +86,9 @@ export function scoringTable(answering = ANSWERING) {
  */
 export function awardQuestion(
   k,
-  { authorTeamId, correctTeamIds = [], answering = ANSWERING } = {}
+  { authorTeamId, correctTeamIds = [], answering = ANSWERING, mode = DEFAULT_MODE } = {}
 ) {
+  assertMode(mode);
   if (authorTeamId === undefined || authorTeamId === null) {
     throw new TypeError('awardQuestion: нужен authorTeamId');
   }
@@ -88,7 +106,7 @@ export function awardQuestion(
   if (correctTeamIds.some((id) => id === authorTeamId)) {
     throw new RangeError('awardQuestion: автор не может отвечать на свой вопрос');
   }
-  const { perCorrectTeam, author } = scoreQuestion(k, answering);
+  const { perCorrectTeam, author } = scoreQuestion(k, answering, mode);
   if (k === 0 || k === answering) return [];
   const awards = correctTeamIds.map((teamId) => ({
     teamId,

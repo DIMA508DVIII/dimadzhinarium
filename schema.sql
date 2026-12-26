@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS games (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'questions', 'playing', 'finished')),
   team_count INTEGER NOT NULL DEFAULT 6 CHECK (team_count BETWEEN 3 AND 7),
+  scoring_mode TEXT NOT NULL DEFAULT 'normal' CHECK (scoring_mode IN ('normal', 'hardcore')),
   current_round INTEGER NOT NULL DEFAULT 0, -- 1..6 (номер вопроса автора)
   current_slot INTEGER NOT NULL DEFAULT 0   -- 0..team_count−1 (позиция команды в раунде)
 );

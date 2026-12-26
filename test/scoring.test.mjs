@@ -124,3 +124,57 @@ test('сумма очков за вопрос (k⋅(5−k)+k) по таблиц�
   const totals = scoringTable().map((r) => r.total);
   assert.deepEqual(totals, [0, 5, 8, 9, 8, 0]);
 });
+
+test('хардкор: для 6 команд автор получает столько же, сколько верная команда', () => {
+  const expected = { 0: [0, 0], 1: [4, 4], 2: [3, 3], 3: [2, 2], 4: [1, 1], 5: [0, 0] };
+  for (const [k, [player, author]] of Object.entries(expected)) {
+    const row = scoreQuestion(Number(k), 5, 'hardcore');
+    assert.equal(row.perCorrectTeam, player, `k=${k}: игроку`);
+    assert.equal(row.author, author, `k=${k}: автору`);
+  }
+});
+
+test('хардкор: инвариант perCorrectTeam == author и суммы [0,8,9,8,5,0]', () => {
+  assert.deepEqual(
+    scoringTable(5, 'hardcore').map((r) => r.total),
+    [0, 8, 9, 8, 5, 0]
+  );
+  for (let teams = TEAMS_MIN; teams <= TEAMS_MAX; teams += 1) {
+    const answering = teams - 1;
+    for (const row of scoringTable(answering, 'hardcore')) {
+      if (row.k >= 1 && row.k <= answering - 1) {
+        assert.equal(row.author, row.perCorrectTeam, `teams=${teams}, k=${row.k}`);
+        assert.equal(row.author, answering - row.k);
+      } else {
+        assert.equal(row.total, 0);
+      }
+    }
+  }
+});
+
+test('хардкор: awardQuestion(k=1) — верной команде 4 и автору 4; k=0 — никому', () => {
+  assert.deepEqual(
+    awardQuestion(1, { authorTeamId: 'A', correctTeamIds: ['B'], mode: 'hardcore' }),
+    [
+      { teamId: 'B', role: 'player', points: 4 },
+      { teamId: 'A', role: 'author', points: 4 },
+    ]
+  );
+  assert.deepEqual(awardQuestion(0, { authorTeamId: 'A', correctTeamIds: [], mode: 'hardcore' }), []);
+  assert.deepEqual(
+    awardQuestion(5, {
+      authorTeamId: 'A',
+      correctTeamIds: ['B', 'C', 'D', 'E', 'F'],
+      mode: 'hardcore',
+    }),
+    []
+  );
+});
+
+test('неизвестный режим начисления — RangeError', () => {
+  assert.throws(() => scoreQuestion(1, 5, 'easy'), RangeError);
+  assert.throws(
+    () => awardQuestion(1, { authorTeamId: 'A', correctTeamIds: ['B'], mode: 'x' }),
+    RangeError
+  );
+});
