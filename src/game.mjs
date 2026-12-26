@@ -21,7 +21,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocx } from './docx_parse.mjs';
-import { acceptedOf, validatePackage } from './validate_questions.mjs';
+import { acceptedOf, validatePackage, validateQuestion } from './validate_questions.mjs';
+import { normKey } from './bank_check.mjs';
 import { isAcceptedAnswer, mainAnswerFrom } from './answer_clean.mjs';
 import {
   awardQuestion,
@@ -35,6 +36,9 @@ import { openDb } from './db.mjs';
 
 export { openDb };
 export const GAME_ID = 'main';
+export const DEFAULT_ROOM = GAME_ID;
+export const ROOM_CODE_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
+const RESERVED_ROOM_CODES = new Set(['admin', 'api', 'media', 'r', 'screen', 'favicon.ico']);
 export const ROUNDS = 6;
 export const QUESTIONS_PER_TEAM = ROUNDS;
 export const DEFAULT_QUESTION_TIME_MS = 60000; // время на ответ (как ROUND_TIME_MS в LQUIZ, но запас на ввод текста)
@@ -120,30 +124,99 @@ function safeJson(text) {
   }
 }
 
-/** Создать единственную игру (id='main', статус 'questions' — сбор пакетов), если её нет. */
-export function ensureGame(db, { questionTimeMs, revealMs } = {}) {
-  let game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
+/** Код комнаты (slug) с проверкой; по умолчанию 'main'. */
+export function normRoom(room) {
+  const code = String(room ?? DEFAULT_ROOM).trim().toLowerCase() || DEFAULT_ROOM;
+  if (!ROOM_CODE_RE.test(code) || RESERVED_ROOM_CODES.has(code)) {
+    throw new GameError(`некорректный код комнаты: «${code}»`);
+  }
+  return code;
+}
+
+/** Создать игру комнаты (статус 'questions' — сбор пакетов), если её нет. */
+export function ensureGame(db, { questionTimeMs, revealMs, room = DEFAULT_ROOM } = {}) {
+  const id = normRoom(room);
+  let game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
   if (!game) {
     db.prepare(
       `INSERT INTO games (id, status, team_count, scoring_mode, question_time_ms, reveal_ms)
        VALUES (?, 'questions', 6, ?, ?, ?)`
     ).run(
-      GAME_ID,
+      id,
       DEFAULT_MODE,
       questionTimeMs ?? DEFAULT_QUESTION_TIME_MS,
       revealMs ?? DEFAULT_REVEAL_MS
     );
-    game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
+    game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
   }
   return game;
 }
 
-export function getGame(db) {
-  return db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID) ?? ensureGame(db);
+export function getGame(db, room = DEFAULT_ROOM) {
+  const id = normRoom(room);
+  return db.prepare('SELECT * FROM games WHERE id = ?').get(id) ?? ensureGame(db, { room: id });
 }
 
-/** Команды с пакетами: количество вопросов, формат, мета. */
-export function listTeams(db) {
+/** Есть ли комната в БД. */
+export function roomExists(db, room) {
+  const id = String(room ?? '').trim().toLowerCase();
+  return Boolean(id && db.prepare('SELECT id FROM rooms WHERE id = ?').get(id));
+}
+
+/** Создать комнату (или убедиться, что есть): строка rooms + игра. */
+export function ensureRoom(db, room = DEFAULT_ROOM, { questionTimeMs, revealMs, title = null } = {}) {
+  const id = normRoom(room);
+  if (!db.prepare('SELECT id FROM rooms WHERE id = ?').get(id)) {
+    db.prepare('INSERT INTO rooms (id, title) VALUES (?, ?)').run(id, title);
+  }
+  ensureGame(db, { questionTimeMs, revealMs, room: id });
+  return db.prepare('SELECT * FROM rooms WHERE id = ?').get(id);
+}
+
+function genRoomCode(db) {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    let code = '';
+    for (let i = 0; i < 4; i += 1) code += alphabet[randomBytes(1)[0] % alphabet.length];
+    if (!db.prepare('SELECT id FROM rooms WHERE id = ?').get(code)) return code;
+  }
+  throw new GameError('не удалось подобрать код комнаты', { status: 500 });
+}
+
+/** Новая комната: код (или случайный 4-символьный), название, свой токен админа. */
+export function createRoom(
+  db,
+  { code = null, title = null, adminToken = randomBytes(6).toString('hex'), questionTimeMs, revealMs } = {}
+) {
+  const id = code ? normRoom(code) : genRoomCode(db);
+  if (db.prepare('SELECT id FROM rooms WHERE id = ?').get(id)) {
+    throw new GameError(`комната «${id}» уже есть`, { status: 409 });
+  }
+  const cleanTitle = title != null && String(title).trim() ? String(title).trim().slice(0, 80) : null;
+  db.prepare('INSERT INTO rooms (id, title, admin_token) VALUES (?, ?, ?)').run(
+    id,
+    cleanTitle,
+    adminToken
+  );
+  ensureGame(db, { questionTimeMs, revealMs, room: id });
+  return { room: db.prepare('SELECT * FROM rooms WHERE id = ?').get(id), adminToken };
+}
+
+/** Все комнаты со статусом игры и числом команд. */
+export function listRooms(db) {
+  return db
+    .prepare(
+      `SELECT r.id, r.title, r.created_at AS createdAt, g.status AS status,
+              (SELECT COUNT(*) FROM teams t WHERE t.game_id = r.id) AS teams
+         FROM rooms r JOIN games g ON g.id = r.id
+        ORDER BY r.created_at, r.id`
+    )
+    .all();
+}
+
+/** Команды комнаты с пакетами: количество вопросов, формат, мета. */
+export function listTeams(db, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
   return db
     .prepare(
       `SELECT t.*, p.format AS format, p.meta AS meta, p.payload AS payload,
@@ -152,9 +225,10 @@ export function listTeams(db) {
                 WHERE q.game_id = ? AND q.author_team_id = t.id) AS questions_count
          FROM teams t
          LEFT JOIN packages p ON p.team_id = t.id
+        WHERE t.game_id = ?
         ORDER BY t.position, t.id`
     )
-    .all(GAME_ID);
+    .all(code, code);
 }
 
 export function teamByToken(db, token) {
@@ -166,9 +240,10 @@ export function teamByToken(db, token) {
 }
 
 /** Вход команды в лобби: имя → команда + токен. Позиция = порядок входа (0..N−1). */
-export function joinTeam(db, rawName) {
-  ensureGame(db);
-  const game = getGame(db);
+export function joinTeam(db, rawName, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  ensureGame(db, { room: code });
+  const game = getGame(db, code);
   const name = String(rawName ?? '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -177,16 +252,16 @@ export function joinTeam(db, rawName) {
     throw new GameError('регистрация закрыта: игра уже идёт или завершена', { status: 409 });
   }
   // SQLite COLLATE NOCASE не сворачивает кириллицу — сравниваем в JS
-  const existingNames = db.prepare('SELECT name FROM teams').all();
+  const existingNames = db.prepare('SELECT name FROM teams WHERE game_id = ?').all(code);
   if (existingNames.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
     throw new GameError(`команда «${name}» уже есть`, { status: 409 });
   }
-  const count = db.prepare('SELECT COUNT(*) AS c FROM teams').get().c;
+  const count = db.prepare('SELECT COUNT(*) AS c FROM teams WHERE game_id = ?').get(code).c;
   if (count >= TEAMS_MAX) throw new GameError(`максимум ${TEAMS_MAX} команд`, { status: 409 });
   const token = randomBytes(12).toString('hex');
   const res = db
-    .prepare('INSERT INTO teams (name, token, position) VALUES (?, ?, ?)')
-    .run(name, token, count);
+    .prepare('INSERT INTO teams (game_id, name, token, position) VALUES (?, ?, ?, ?)')
+    .run(code, name, token, count);
   const team = db.prepare('SELECT * FROM teams WHERE id = ?').get(Number(res.lastInsertRowid));
   return { team, token };
 }
@@ -343,9 +418,9 @@ function preparePackage(team, input, { mediaDir = null, bank = null } = {}) {
 
 /** Принять пакет вопросов от команды (до старта игры). Повторная отправка заменяет пакет. */
 export function submitPackage(db, token, input, opts = {}) {
-  ensureGame(db);
   const team = teamByToken(db, token);
-  const game = getGame(db);
+  const room = team.game_id || DEFAULT_ROOM;
+  const game = getGame(db, room);
   if (game.status !== 'questions') {
     throw new GameError('приём пакетов закрыт: игра уже идёт или завершена', { status: 409 });
   }
@@ -353,7 +428,7 @@ export function submitPackage(db, token, input, opts = {}) {
   db.exec('BEGIN');
   try {
     db.prepare('DELETE FROM questions WHERE game_id = ? AND author_team_id = ?').run(
-      GAME_ID,
+      room,
       team.id
     );
     const ins = db.prepare(
@@ -363,7 +438,7 @@ export function submitPackage(db, token, input, opts = {}) {
     );
     prep.questions.forEach((q, i) => {
       ins.run(
-        GAME_ID,
+        room,
         team.id,
         i + 1,
         team.position,
@@ -411,8 +486,9 @@ export function submitPackage(db, token, input, opts = {}) {
 }
 
 /** Настройки игры до старта: режим начисления, время на вопрос и показ ответа (мс). */
-export function updateSettings(db, { scoringMode, questionTimeMs, revealMs } = {}) {
-  const game = getGame(db);
+export function updateSettings(db, { scoringMode, questionTimeMs, revealMs } = {}, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'questions') {
     throw new GameError('настройки можно менять только до старта игры', { status: 409 });
   }
@@ -443,21 +519,22 @@ export function updateSettings(db, { scoringMode, questionTimeMs, revealMs } = {
   }
   db.prepare(
     'UPDATE games SET scoring_mode = ?, question_time_ms = ?, reveal_ms = ? WHERE id = ?'
-  ).run(next.scoring_mode, next.question_time_ms, next.reveal_ms, GAME_ID);
-  return getGame(db);
+  ).run(next.scoring_mode, next.question_time_ms, next.reveal_ms, code);
+  return getGame(db, code);
 }
 
-export function setScoringMode(db, mode) {
-  return updateSettings(db, { scoringMode: mode });
+export function setScoringMode(db, mode, room = DEFAULT_ROOM) {
+  return updateSettings(db, { scoringMode: mode }, room);
 }
 
 /** Старт игры админом: 3…7 команд, у всех по 6 вопросов. */
-export function startGame(db, { mode } = {}) {
-  const game = getGame(db);
+export function startGame(db, { mode } = {}, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'questions') {
     throw new GameError('игру можно стартовать только из лобби', { status: 409 });
   }
-  const teams = listTeams(db);
+  const teams = listTeams(db, code);
   if (teams.length < TEAMS_MIN) {
     throw new GameError(`нужно минимум ${TEAMS_MIN} команды (сейчас ${teams.length})`);
   }
@@ -479,8 +556,8 @@ export function startGame(db, { mode } = {}) {
        current_round = 1, current_slot = 0,
        phase = 'question', phase_started_at_ms = ?, deadline_at_ms = ?
      WHERE id = ?`
-  ).run(teams.length, mode ?? game.scoring_mode, now, now + game.question_time_ms, GAME_ID);
-  return getGame(db);
+  ).run(teams.length, mode ?? game.scoring_mode, now, now + game.question_time_ms, code);
+  return getGame(db, code);
 }
 
 /** Текущий вопрос (round = current_round, slot = current_slot) или null. */
@@ -493,7 +570,7 @@ export function getCurrentQuestion(db, game = getGame(db)) {
            FROM questions q JOIN teams t ON t.id = q.author_team_id
           WHERE q.game_id = ? AND q.round_no = ? AND q.slot_no = ?`
       )
-      .get(GAME_ID, game.current_round, game.current_slot) ?? null
+      .get(game.id, game.current_round, game.current_slot) ?? null
   );
 }
 
@@ -507,10 +584,11 @@ export function questionNumber(game, q) {
 
 /** Ответ команды на текущий вопрос (можно переписать до фиксации / конца таймера). */
 export function submitAnswer(db, token, rawAnswer, { pass = false } = {}) {
-  processDue(db);
-  const game = getGame(db);
-  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   const team = teamByToken(db, token);
+  const room = team.game_id || DEFAULT_ROOM;
+  processDue(db, Date.now(), room);
+  const game = getGame(db, room);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   const q = getCurrentQuestion(db, game);
   if (!q) throw new GameError('нет активного вопроса', { status: 409 });
   if (game.phase !== 'question' || q.finalized_at) {
@@ -552,15 +630,16 @@ export function submitAnswer(db, token, rawAnswer, { pass = false } = {}) {
  * переход в фазу показа ответа (phase='reveal'); следующий вопрос —
  * advanceAfterReveal() / processDue().
  */
-export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
-  const game = getGame(db);
+export function finalizeQuestion(db, { overrides, now = Date.now(), room = DEFAULT_ROOM } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   if (game.phase !== 'question') throw new GameError('вопрос уже зафиксирован', { status: 409 });
   const q = getCurrentQuestion(db, game);
   if (!q) throw new GameError('нет активного вопроса', { status: 409 });
   if (q.finalized_at) throw new GameError('вопрос уже зафиксирован', { status: 409 });
   const answering = answeringFor(game.team_count);
-  const teams = db.prepare('SELECT * FROM teams ORDER BY position, id').all();
+  const teams = db.prepare('SELECT * FROM teams WHERE game_id = ? ORDER BY position, id').all(code);
   const answerTeams = teams.filter((t) => t.id !== q.author_team_id);
   let result;
   db.exec('BEGIN');
@@ -621,13 +700,13 @@ export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
       db.prepare(
         `INSERT INTO score_events (game_id, question_id, team_id, role, points, correct_count)
          VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(GAME_ID, q.id, a.teamId, a.role, a.points, k);
+      ).run(code, q.id, a.teamId, a.role, a.points, k);
     }
     db.prepare('UPDATE questions SET finalized_at = CURRENT_TIMESTAMP WHERE id = ?').run(q.id);
     db.prepare(
       `UPDATE games SET phase = 'reveal', phase_started_at_ms = ?, deadline_at_ms = NULL,
          paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
-    ).run(now, GAME_ID);
+    ).run(now, code);
     db.exec('COMMIT');
     result = {
       k,
@@ -650,8 +729,9 @@ export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
  * Конец фазы показа ответа → следующий вопрос (phase='question', новый дедлайн)
  * или финал (status='finished'). force=true — ведущий нажал «Дальше» не дожидаясь таймера.
  */
-export function advanceAfterReveal(db, { force = false, now = Date.now() } = {}) {
-  const game = getGame(db);
+export function advanceAfterReveal(db, { force = false, now = Date.now(), room = DEFAULT_ROOM } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   if (game.phase !== 'reveal') throw new GameError('сейчас не фаза показа ответа', { status: 409 });
   const revealEnd = (game.phase_started_at_ms ?? 0) + game.reveal_ms;
@@ -668,23 +748,24 @@ export function advanceAfterReveal(db, { force = false, now = Date.now() } = {})
     db.prepare(
       `UPDATE games SET status = 'finished', deadline_at_ms = NULL,
          paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
-    ).run(GAME_ID);
-    return { game: getGame(db), advanced: true, finished: true };
+    ).run(code);
+    return { game: getGame(db, code), advanced: true, finished: true };
   }
   db.prepare(
     `UPDATE games SET current_round = ?, current_slot = ?, phase = 'question',
        phase_started_at_ms = ?, deadline_at_ms = ?,
        paused_at_ms = NULL, pause_remaining_ms = NULL WHERE id = ?`
-  ).run(round, slot, now, now + game.question_time_ms, GAME_ID);
-  return { game: getGame(db), advanced: true, finished: false };
+  ).run(round, slot, now, now + game.question_time_ms, code);
+  return { game: getGame(db, code), advanced: true, finished: false };
 }
 
 /**
  * Поставить текущий вопрос на паузу (только фаза 'question', вопрос не закрыт):
  * дедлайн снимается, остаток сохраняется в pause_remaining_ms.
  */
-export function pauseQuestion(db, { now = Date.now() } = {}) {
-  const game = getGame(db);
+export function pauseQuestion(db, { now = Date.now(), room = DEFAULT_ROOM } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   if (game.phase !== 'question') {
     throw new GameError('пауза возможна только во время вопроса', { status: 409 });
@@ -696,20 +777,21 @@ export function pauseQuestion(db, { now = Date.now() } = {}) {
   const remaining = Math.max(0, (game.deadline_at_ms ?? now) - now);
   db.prepare(
     'UPDATE games SET paused_at_ms = ?, pause_remaining_ms = ?, deadline_at_ms = NULL WHERE id = ?'
-  ).run(now, remaining, GAME_ID);
-  return { game: getGame(db), remainingMs: remaining };
+  ).run(now, remaining, code);
+  return { game: getGame(db, code), remainingMs: remaining };
 }
 
 /** Снять паузу: отсчёт времени на ответ продолжается с оставшегося. */
-export function resumeQuestion(db, { now = Date.now() } = {}) {
-  const game = getGame(db);
+export function resumeQuestion(db, { now = Date.now(), room = DEFAULT_ROOM } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   if (game.paused_at_ms == null) throw new GameError('сейчас не пауза', { status: 409 });
   const remaining = Math.max(0, game.pause_remaining_ms ?? 0);
   db.prepare(
     'UPDATE games SET paused_at_ms = NULL, pause_remaining_ms = NULL, deadline_at_ms = ? WHERE id = ?'
-  ).run(now + remaining, GAME_ID);
-  return { game: getGame(db), remainingMs: remaining };
+  ).run(now + remaining, code);
+  return { game: getGame(db, code), remainingMs: remaining };
 }
 
 /**
@@ -717,52 +799,57 @@ export function resumeQuestion(db, { now = Date.now() } = {}) {
  * время вопроса вышло → автозакрытие (finalizeQuestion); показ ответа закончился →
  * следующий вопрос. Возвращает актуальную игру.
  */
-export function processDue(db, now = Date.now()) {
+export function processDue(db, now = Date.now(), room = DEFAULT_ROOM) {
+  const code = normRoom(room);
   // запас итераций: даже после долгого простоя сервера довести всю партию
   const maxSteps = 2 * ROUNDS * TEAMS_MAX + 4;
   for (let guard = 0; guard < maxSteps; guard += 1) {
-    const game = getGame(db);
+    const game = getGame(db, code);
     if (game.status !== 'playing') return game;
     if (game.phase === 'question') {
       if (game.deadline_at_ms != null && now >= game.deadline_at_ms) {
-        finalizeQuestion(db, { now });
+        finalizeQuestion(db, { now, room: code });
         continue;
       }
       return game;
     }
     if (game.phase === 'reveal') {
       if (now >= (game.phase_started_at_ms ?? 0) + game.reveal_ms) {
-        advanceAfterReveal(db, { force: true, now });
+        advanceAfterReveal(db, { force: true, now, room: code });
         continue;
       }
       return game;
     }
     return game;
   }
-  return getGame(db);
+  return getGame(db, code);
 }
 
-export function leaderboard(db) {
+export function leaderboard(db, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
   return db
     .prepare(
-      `SELECT t.id AS teamId, t.name AS name, t.position AS position,
+      `SELECT t.id AS teamId, t.name AS name, t.position AS position, t.is_bot AS isBot,
               COALESCE(SUM(e.points), 0) AS points
          FROM teams t LEFT JOIN score_events e ON e.team_id = t.id
+        WHERE t.game_id = ?
         GROUP BY t.id
         ORDER BY points DESC, t.position`
     )
-    .all();
+    .all(code)
+    .map((r) => ({ ...r, isBot: Boolean(r.isBot) }));
 }
 
 /** Архив сыгранных партий (последние сверху). */
-export function listArchives(db, limit = 20) {
+export function listArchives(db, limit = 20, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
   return db
     .prepare(
-      `SELECT id, archived_at_ms AS archivedAtMs, team_count AS teamCount,
+      `SELECT id, game_id AS room, archived_at_ms AS archivedAtMs, team_count AS teamCount,
               scoring_mode AS scoringMode, leaderboard AS leaderboardJson, payload AS payloadJson
-         FROM games_archive ORDER BY id DESC LIMIT ?`
+         FROM games_archive WHERE game_id = ? ORDER BY id DESC LIMIT ?`
     )
-    .all(limit)
+    .all(code, limit)
     .map((r) => ({
       id: r.id,
       archivedAtMs: r.archivedAtMs,
@@ -778,8 +865,9 @@ export function listArchives(db, limit = 20) {
  * команды/пакеты/вопросы/ответы/очки; лобби без начатой игры — просто чистим.
  * Пока игра идёт ('playing') — отказ 409.
  */
-export function newGame(db, { now = Date.now() } = {}) {
-  const game = getGame(db);
+export function newGame(db, { now = Date.now(), room = DEFAULT_ROOM } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
   if (game.status === 'playing') {
     throw new GameError('нельзя начать новую игру, пока идёт текущая', { status: 409 });
   }
@@ -787,16 +875,19 @@ export function newGame(db, { now = Date.now() } = {}) {
   db.exec('BEGIN');
   try {
     if (game.status === 'finished') {
-      const lb = leaderboard(db);
-      const teams = db.prepare('SELECT id, name, position FROM teams ORDER BY position, id').all();
+      const lb = leaderboard(db, code);
+      const teams = db
+        .prepare('SELECT id, name, position FROM teams WHERE game_id = ? ORDER BY position, id')
+        .all(code);
       const questions = db
         .prepare(
           `SELECT q.round_no, q.slot_no, q.text, q.answer, q.accepted_answers, q.commentary,
                   t.name AS author, q.finalized_at
              FROM questions q JOIN teams t ON t.id = q.author_team_id
+            WHERE q.game_id = ?
             ORDER BY q.round_no, q.slot_no`
         )
-        .all();
+        .all(code);
       const payload = {
         game: {
           createdAt: game.created_at,
@@ -812,37 +903,40 @@ export function newGame(db, { now = Date.now() } = {}) {
       };
       const res = db
         .prepare(
-          `INSERT INTO games_archive (archived_at_ms, team_count, scoring_mode, leaderboard, payload)
-           VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO games_archive (game_id, archived_at_ms, team_count, scoring_mode, leaderboard, payload)
+           VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .run(now, game.team_count, game.scoring_mode, JSON.stringify(lb), JSON.stringify(payload));
+        .run(code, now, game.team_count, game.scoring_mode, JSON.stringify(lb), JSON.stringify(payload));
       archived = { id: Number(res.lastInsertRowid), leaderboard: lb };
     }
-    // чистим содержимое партии (порядок важен для FK)
-    db.exec('DELETE FROM score_events');
-    db.exec('DELETE FROM submissions');
-    db.exec('DELETE FROM questions');
-    db.exec('DELETE FROM packages');
-    db.exec('DELETE FROM teams');
+    // чистим содержимое партии этой комнаты (порядок важен для FK)
+    db.prepare('DELETE FROM score_events WHERE game_id = ?').run(code);
+    db.prepare(
+      'DELETE FROM submissions WHERE question_id IN (SELECT id FROM questions WHERE game_id = ?)'
+    ).run(code);
+    db.prepare('DELETE FROM questions WHERE game_id = ?').run(code);
+    db.prepare('DELETE FROM packages WHERE team_id IN (SELECT id FROM teams WHERE game_id = ?)').run(code);
+    db.prepare('DELETE FROM teams WHERE game_id = ?').run(code);
     db.prepare(
       `UPDATE games SET status = 'questions', team_count = 6,
          current_round = 0, current_slot = 0, phase = 'question',
          deadline_at_ms = NULL, phase_started_at_ms = NULL,
          paused_at_ms = NULL, pause_remaining_ms = NULL
        WHERE id = ?`
-    ).run(GAME_ID);
+    ).run(code);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
-  return { archived, game: getGame(db) };
+  return { archived, game: getGame(db, code) };
 }
 
 /** Публичное состояние для экрана зала (/screen): ответ скрыт до фиксации вопроса. */
-export function publicState(db) {
-  const game = processDue(db);
-  const teams = listTeams(db);
+export function publicState(db, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  const game = processDue(db, Date.now(), code);
+  const teams = listTeams(db, code);
   const q = getCurrentQuestion(db, game);
   let question = null;
   if (q) {
@@ -870,6 +964,7 @@ export function publicState(db) {
   }
   return {
     status: game.status,
+    room: game.id,
     game: {
       status: game.status,
       teamCount: game.team_count,
@@ -881,10 +976,11 @@ export function publicState(db) {
     },
     teams: teams.map((t) => ({
       name: t.name,
+      isBot: Boolean(t.is_bot),
       submitted: t.questions_count === QUESTIONS_PER_TEAM,
     })),
     question,
-    leaderboard: leaderboard(db),
+    leaderboard: leaderboard(db, code),
   };
 }
 
@@ -916,9 +1012,10 @@ function timingOf(game, now = Date.now()) {
 
 /** Состояние для страницы команды. */
 export function teamState(db, token) {
-  const game = processDue(db);
   const team = teamByToken(db, token);
-  const teams = listTeams(db);
+  const room = team.game_id || DEFAULT_ROOM;
+  const game = processDue(db, Date.now(), room);
+  const teams = listTeams(db, room);
   const pkg = db.prepare('SELECT * FROM packages WHERE team_id = ?').get(team.id);
   const meta = pkg?.meta ? safeJson(pkg.meta) : null;
   const q = getCurrentQuestion(db, game);
@@ -958,7 +1055,8 @@ export function teamState(db, token) {
     };
   }
   return {
-    team: { id: team.id, name: team.name, position: team.position },
+    room: game.id,
+    team: { id: team.id, name: team.name, position: team.position, isBot: Boolean(team.is_bot) },
     game: {
       status: game.status,
       teamCount: game.team_count,
@@ -972,6 +1070,7 @@ export function teamState(db, token) {
       id: t.id,
       name: t.name,
       position: t.position,
+      isBot: Boolean(t.is_bot),
       submitted: t.questions_count === QUESTIONS_PER_TEAM,
     })),
     package: pkg
@@ -987,14 +1086,15 @@ export function teamState(db, token) {
         }
       : { submitted: false },
     question,
-    leaderboard: leaderboard(db),
+    leaderboard: leaderboard(db, room),
   };
 }
 
 /** Состояние для админки: команды, текущий вопрос с ответами, лидерборд. */
-export function adminState(db) {
-  const game = processDue(db);
-  const teams = listTeams(db);
+export function adminState(db, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  const game = processDue(db, Date.now(), code);
+  const teams = listTeams(db, code);
   const q = getCurrentQuestion(db, game);
   let question = null;
   if (q) {
@@ -1064,7 +1164,10 @@ export function adminState(db) {
     else if (notReady.length) startHint = `ждут пакеты: ${notReady.map((t) => t.name).join(', ')}`;
     else startHint = null;
   }
+  const roomRow = db.prepare('SELECT id, title FROM rooms WHERE id = ?').get(code);
   return {
+    room: { id: game.id, title: roomRow?.title ?? null },
+    rooms: listRooms(db),
     game: {
       id: game.id,
       status: game.status,
@@ -1084,7 +1187,7 @@ export function adminState(db) {
       !question.finalized &&
       game.paused_at_ms == null,
     canResume: game.status === 'playing' && game.paused_at_ms != null,
-    archive: listArchives(db),
+    archive: listArchives(db, 20, code),
     teams: teams.map((t) => ({
       id: t.id,
       name: t.name,
@@ -1105,6 +1208,134 @@ export function adminState(db) {
       ready === teams.length,
     startHint,
     question,
-    leaderboard: leaderboard(db),
+    leaderboard: leaderboard(db, code),
   };
+}
+
+// ---------------- ботовые команды ----------------
+
+function shuffled(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = randomBytes(1)[0] % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function nextBotName(teams) {
+  const names = new Set(teams.map((t) => t.name.toLowerCase()));
+  for (let i = 1; i < 100; i += 1) {
+    const name = `Бот ${i}`;
+    if (!names.has(name.toLowerCase())) return name;
+  }
+  return `Бот ${randomBytes(2).toString('hex')}`;
+}
+
+/**
+ * Добавить ботовых команд в лобби (только до старта). Пакет бота — 6 случайных
+ * вопросов из банка LQUIZ (без медиа, проходящих валидатор, без повторов в комнате).
+ */
+export function addBotTeams(db, { count = 1, room = DEFAULT_ROOM, bank = null, mediaDir = null } = {}) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
+  if (game.status !== 'questions') {
+    throw new GameError('ботов можно добавлять только в лобби', { status: 409 });
+  }
+  if (!bank || !bank.available) {
+    throw new GameError('банк LQUIZ не найден — боту неоткуда взять вопросы (DIM_BANK_DB)', {
+      status: 409,
+    });
+  }
+  const n = Math.max(1, Math.min(TEAMS_MAX, Math.floor(Number(count) || 1)));
+  const teamsNow = listTeams(db, code);
+  if (teamsNow.length + n > TEAMS_MAX) {
+    throw new GameError(`максимум ${TEAMS_MAX} команд (сейчас ${teamsNow.length})`, { status: 409 });
+  }
+  const usedNorms = new Set(
+    db
+      .prepare('SELECT text FROM questions WHERE game_id = ?')
+      .all(code)
+      .map((q) => normKey(q.text))
+  );
+  const pool = (bank.entries ?? []).filter(
+    (e) =>
+      !e.needsMedia &&
+      validateQuestion({
+        text: e.text,
+        answer: e.answer,
+        accepted_answers: e.acceptedAnswers ?? undefined,
+      }).length === 0
+  );
+  const added = [];
+  for (let k = 0; k < n; k += 1) {
+    const fresh = pool.filter((e) => !usedNorms.has(normKey(e.text)));
+    if (fresh.length < QUESTIONS_PER_TEAM) {
+      throw new GameError('в банке LQUIZ недостаточно подходящих вопросов для бота', { status: 409 });
+    }
+    const picked = shuffled(fresh).slice(0, QUESTIONS_PER_TEAM);
+    const questions = picked.map((e) => ({
+      text: e.text,
+      answer: e.answer,
+      accepted_answers: e.acceptedAnswers ?? undefined,
+      rejected_answers: e.rejectedAnswers ?? undefined,
+      commentary: null,
+    }));
+    const current = listTeams(db, code);
+    const name = nextBotName(current);
+    const token = randomBytes(12).toString('hex');
+    const res = db
+      .prepare('INSERT INTO teams (game_id, name, token, is_bot, position) VALUES (?, ?, ?, 1, ?)')
+      .run(code, name, token, current.length);
+    const teamId = Number(res.lastInsertRowid);
+    try {
+      submitPackage(
+        db,
+        token,
+        { format: 'json', json: JSON.stringify({ team: name, questions }) },
+        { mediaDir, bank: null }
+      );
+    } catch (error) {
+      try {
+        db.prepare('DELETE FROM questions WHERE game_id = ? AND author_team_id = ?').run(code, teamId);
+        db.prepare('DELETE FROM packages WHERE team_id = ?').run(teamId);
+        db.prepare('DELETE FROM teams WHERE id = ?').run(teamId);
+      } catch {
+        /* чистим как получится */
+      }
+      throw error;
+    }
+    for (const e of picked) usedNorms.add(normKey(e.text));
+    added.push({ id: teamId, name, isBot: true });
+  }
+  return { added, teams: listTeams(db, code) };
+}
+
+/** Убрать бота из лобби: только последнего по позиции (иначе сломаются слоты раунда). */
+export function removeBotTeam(db, teamId, room = DEFAULT_ROOM) {
+  const code = normRoom(room);
+  const game = getGame(db, code);
+  if (game.status !== 'questions') {
+    throw new GameError('убирать ботов можно только в лобби', { status: 409 });
+  }
+  const team = db
+    .prepare('SELECT * FROM teams WHERE id = ? AND game_id = ?')
+    .get(Number(teamId), code);
+  if (!team) throw new GameError('команда не найдена', { status: 404 });
+  if (!team.is_bot) throw new GameError('это не ботовая команда', { status: 409 });
+  const lastPos = db.prepare('SELECT MAX(position) AS p FROM teams WHERE game_id = ?').get(code).p;
+  if (team.position !== lastPos) {
+    throw new GameError('можно убрать только последнего бота', { status: 409 });
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM questions WHERE game_id = ? AND author_team_id = ?').run(code, team.id);
+    db.prepare('DELETE FROM packages WHERE team_id = ?').run(team.id);
+    db.prepare('DELETE FROM teams WHERE id = ?').run(team.id);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return { removed: team.id, name: team.name };
 }

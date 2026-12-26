@@ -1,21 +1,33 @@
 -- ===================================================================
---  Димаджинариум — схема SQLite (сервер: лобби + игра).
---  От 3 до 7 команд (team_count); на вопрос автора отвечают N−1 команд.
+--  Димаджинариум — схема SQLite (сервер: комнаты, лобби + игра).
+--  Комнат может быть несколько (rooms.id = games.id, код комнаты, 'main' по умолчанию).
+--  В комнате от 3 до 7 команд (team_count); на вопрос автора отвечают N−1 команд.
 --  В раунде r слот i — вопрос №r команды с позицией i (порядок команд).
 -- ===================================================================
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS teams (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  token TEXT UNIQUE,                                    -- токен команды (вход в лобби/игру)
-  is_bot INTEGER NOT NULL DEFAULT 0,                    -- ботовая команда (участник)
-  position INTEGER NOT NULL DEFAULT 0 CHECK (position BETWEEN 0 AND 6), -- порядок в раунде
+-- Комнаты (несколько одновременных игр). admin_token — свой токен ведущего
+-- (NULL → подходит мастер-токен ADMIN_TOKEN сервера).
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY,                                  -- код комнаты (slug), он же games.id
+  title TEXT,                                           -- название комнаты (необязательно)
+  admin_token TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY,
+  game_id TEXT NOT NULL DEFAULT 'main' REFERENCES games(id) ON DELETE CASCADE, -- комната
+  name TEXT NOT NULL,
+  token TEXT UNIQUE,                                    -- токен команды (вход в лобби/игру)
+  is_bot INTEGER NOT NULL DEFAULT 0,                    -- ботовая команда (участник)
+  position INTEGER NOT NULL DEFAULT 0 CHECK (position BETWEEN 0 AND 6), -- порядок в раунде
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (game_id, name)
+);
+
 CREATE TABLE IF NOT EXISTS games (
-  id TEXT PRIMARY KEY,
+  id TEXT PRIMARY KEY,                                  -- код комнаты ('main' по умолчанию)
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'questions', 'playing', 'finished')),
   team_count INTEGER NOT NULL DEFAULT 6 CHECK (team_count BETWEEN 3 AND 7),
@@ -34,6 +46,7 @@ CREATE TABLE IF NOT EXISTS games (
 -- Архив сыгранных партий: при «Новой игре» финишировавшая партия кладётся сюда.
 CREATE TABLE IF NOT EXISTS games_archive (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id TEXT NOT NULL DEFAULT 'main',           -- комната, к которой относится партия
   archived_at_ms INTEGER NOT NULL,
   team_count INTEGER NOT NULL,
   scoring_mode TEXT NOT NULL,

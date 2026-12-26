@@ -74,7 +74,11 @@ export function loadBank(bankPath) {
   let db = null;
   try {
     db = new DatabaseSync(bankPath, { readOnly: true });
-    const rows = db.prepare('SELECT question_text, answer, package_id FROM question_bank').all();
+    const rows = db
+      .prepare(
+        'SELECT question_text, answer, package_id, accepted_answers, rejected_answers, needs_media FROM question_bank'
+      )
+      .all();
     const entries = [];
     const byNorm = new Map();
     for (const row of rows) {
@@ -86,6 +90,9 @@ export function loadBank(bankPath) {
         norm,
         answer: String(row.answer ?? '').trim() || null,
         packageId: row.package_id ?? null,
+        acceptedAnswers: row.accepted_answers ?? null,
+        rejectedAnswers: row.rejected_answers ?? null,
+        needsMedia: Number(row.needs_media) === 1,
         shingles: shinglesOf(text),
       };
       entries.push(entry);

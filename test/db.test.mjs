@@ -44,6 +44,19 @@ test('миграция старой БД: openDb добавляет колонк
       assert.ok(cols('questions').has(c), `questions.${c} не добавлена миграцией`);
     }
     assert.ok(cols('submissions').has('is_pass'));
+    // комнаты: teams пересобрана под UNIQUE(game_id, name)
+    assert.ok(cols('teams').has('game_id'));
+    for (const room of ['room2', 'room3']) {
+      db.prepare('INSERT INTO rooms (id, title) VALUES (?, ?)').run(room, room);
+      db.prepare("INSERT INTO games (id, status) VALUES (?, 'questions')").run(room);
+    }
+    db.prepare("INSERT INTO teams (game_id, name, token) VALUES ('room2', 'Дубль', 't-a')").run();
+    db.prepare("INSERT INTO teams (game_id, name, token) VALUES ('room3', 'Дубль', 't-b')").run();
+    assert.throws(
+      () => db.prepare("INSERT INTO teams (game_id, name, token) VALUES ('room2', 'Дубль', 't-x')").run(),
+      /UNIQUE/
+    );
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM teams WHERE game_id = 'room2'").get().c, 1);
 
     // на мигрированной БД игра запускается и таймер выставлен
     const mk = (name) =>

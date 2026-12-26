@@ -126,14 +126,16 @@
   </aside>
 </main>
 <footer>
-  <span>Экран для зала · обновление раз в 0.5 с</span>
+  <span>Экран для зала · обновление по SSE</span>
   <span id="foot-note"></span>
 </footer>
 <script>
 (() => {
+  const ROOM = new URLSearchParams(location.search).get('room') || 'main';
   const $ = (id) => document.getElementById(id);
   let state = null;
   let fetchedAt = 0;
+  let lastSseAt = 0;
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let lastFitKey = '';
 
@@ -178,7 +180,7 @@
       const ready = st.teams.filter((t) => t.submitted).length;
       $('lobby-sub').textContent = `Пакеты прислали: ${ready} из ${st.teams.length} команд`;
       $('lobby-teams').innerHTML = st.teams
-        .map((t) => `<span class="chip ${t.submitted ? 'ok' : ''}">${esc(t.name)}${t.submitted ? ' ✓' : ''}</span>`)
+        .map((t) => `<span class="chip ${t.submitted ? 'ok' : ''}">${t.isBot ? '🤖 ' : ''}${esc(t.name)}${t.submitted ? ' ✓' : ''}</span>`)
         .join('');
     }
 
@@ -215,9 +217,9 @@
 
     // innerHTML только через esc() — имена команд приходят от пользователей
     $('leaderboard').innerHTML = st.leaderboard
-      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td class="pts">${row.points}</td></tr>`)
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${row.isBot ? '🤖 ' : ''}${esc(row.name)}</td><td class="pts">${row.points}</td></tr>`)
       .join('');
-    $('foot-note').textContent = status === 'playing' ? `режим ${g.scoringMode}` : '';
+    $('foot-note').textContent = `комната ${ROOM}` + (status === 'playing' ? ` · режим ${g.scoringMode}` : '');
   }
 
   function paint() {
@@ -251,7 +253,7 @@
 
   async function poll() {
     try {
-      const res = await fetch('/api/public/state', { cache: 'no-store' });
+      const res = await fetch(`/api/public/state?room=${encodeURIComponent(ROOM)}`, { cache: 'no-store' });
       const data = await res.json();
       if (data && data.ok) render(data);
     } catch (e) {
@@ -259,10 +261,26 @@
     }
   }
 
+  // реалтайм: SSE; запасной опрос — если поток недоступен
+  let es = null;
+  function connectEvents() {
+    if (typeof EventSource === 'undefined') return;
+    es = new EventSource(`/api/public/events?room=${encodeURIComponent(ROOM)}`);
+    es.onopen = () => { lastSseAt = Date.now(); };
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.ok) { lastSseAt = Date.now(); render(data); }
+      } catch (e) { /* некорректное событие — пропускаем */ }
+    };
+    es.onerror = () => { /* EventSource переподключится сам */ };
+  }
+
   window.addEventListener('resize', () => { lastFitKey = ''; });
   $('q-image').addEventListener('load', () => { lastFitKey = ''; fitQuestion(); });
   poll();
-  setInterval(poll, 500);
+  connectEvents();
+  setInterval(() => { if (Date.now() - lastSseAt > 3000) poll(); }, 1000);
   setInterval(paint, 100);
 })();
 </script>

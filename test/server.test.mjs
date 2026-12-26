@@ -598,9 +598,13 @@ test('HTTP: валидатор — дубли против банка и сло�
   const bankPath = join(dir, 'bank.db');
   const bdb = new DatabaseSync(bankPath);
   bdb.exec(
-    'CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT, package_id TEXT)'
+    `CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT,
+       package_id TEXT, accepted_answers TEXT, rejected_answers TEXT, needs_media INTEGER)`
   );
-  bdb.prepare('INSERT INTO question_bank VALUES (?, ?, ?, ?)').run(
+  bdb.prepare(
+    `INSERT INTO question_bank (question_key, question_text, answer, package_id, accepted_answers,
+       rejected_answers, needs_media) VALUES (?, ?, ?, ?, NULL, NULL, 0)`
+  ).run(
     'K1',
     'Этот город стоит на реке Преголе и был основан в 1255 году. Назовите город.',
     'Калининград',
@@ -650,5 +654,246 @@ test('HTTP: валидатор — дубли против банка и сло�
   } finally {
     app.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function writeTestBank(path, count = 24) {
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT,
+    package_id TEXT, accepted_answers TEXT, rejected_answers TEXT, needs_media INTEGER)`);
+  const ins = db.prepare(
+    `INSERT INTO question_bank (question_key, question_text, answer, package_id, accepted_answers,
+       rejected_answers, needs_media) VALUES (?, ?, ?, ?, NULL, NULL, ?)`
+  );
+  for (let i = 1; i <= count; i += 1) {
+    ins.run(
+      `K${i}`,
+      `Банковский вопрос номер ${i}: назовите загаданное число из условия задачи про ${i}?`,
+      `Число-${i}`,
+      'TEST_PACK',
+      i % 7 === 0 ? 1 : 0
+    );
+  }
+  db.close();
+}
+
+test('HTTP: комнаты — создание мастер-токеном, свой токен, изоляция', async () => {
+  const app = await startTestApp();
+  try {
+    const master = { 'x-admin-token': 'test-admin-token' };
+    // комнату создаёт только мастер-токен
+    let r = await call(app.base, '/api/rooms', { method: 'POST', body: { title: 'Вечер 2' } });
+    assert.equal(r.status, 401);
+    r = await call(app.base, '/api/rooms', { method: 'POST', headers: master, body: { title: 'Вечер 2' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const code = r.data.room.id;
+    const roomToken = r.data.room.adminToken;
+    assert.match(code, /^[a-z0-9]{4}$/);
+    assert.ok(roomToken && roomToken.length >= 8);
+    assert.equal(r.data.links.client, `/r/${code}`);
+
+    // страница команды по /r/<код>
+    const page = await fetch(`${app.base}/r/${code}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Димаджинариум/);
+
+    // вход в новую комнату с тем же именем, что и в main
+    const j1 = await call(app.base, `/api/join?room=${code}`, { method: 'POST', body: { name: 'Альфа' } });
+    assert.equal(j1.status, 200, JSON.stringify(j1.data));
+    assert.equal(j1.data.room, code);
+    const jMain = await call(app.base, '/api/join', { method: 'POST', body: { name: 'Альфа' } });
+    assert.equal(jMain.status, 200);
+    assert.notEqual(j1.data.token, jMain.data.token);
+
+    // состояние комнаты: свой токен работает, мастер тоже, без токена 401
+    assert.equal((await call(app.base, `/api/admin/state?room=${code}`)).status, 401);
+    r = await call(app.base, `/api/admin/state?room=${code}`, { headers: { 'x-admin-token': roomToken } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.room.id, code);
+    assert.equal(r.data.teams.length, 1);
+    assert.ok(r.data.rooms.length >= 2);
+    r = await call(app.base, `/api/admin/state?room=${code}`, { headers: master });
+    assert.equal(r.status, 200);
+    r = await call(app.base, '/api/admin/state', { headers: master });
+    assert.equal(r.data.room.id, 'main');
+    assert.equal(r.data.teams.length, 1);
+
+    // несуществующая комната — 404
+    assert.equal((await call(app.base, '/api/public/state?room=zzzz')).status, 404);
+    assert.equal((await call(app.base, '/api/join?room=zzzz', { method: 'POST', body: { name: 'Х' } })).status, 404);
+
+    // /api/rooms: мастер видит все, токен комнаты — только свою
+    r = await call(app.base, '/api/rooms', { headers: master });
+    assert.equal(r.data.master, true);
+    assert.ok(r.data.rooms.some((x) => x.id === code) && r.data.rooms.some((x) => x.id === 'main'));
+    r = await call(app.base, '/api/rooms', { headers: { 'x-admin-token': roomToken } });
+    assert.equal(r.data.master, false);
+    assert.deepEqual(
+      r.data.rooms.map((x) => x.id),
+      [code]
+    );
+    // токен комнаты не может создавать комнаты
+    r = await call(app.base, '/api/rooms', { method: 'POST', headers: { 'x-admin-token': roomToken }, body: {} });
+    assert.equal(r.status, 403);
+  } finally {
+    app.close();
+  }
+});
+
+test('HTTP: ботовые команды в лобби (пакет из банка), удаление, старт', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dim-srv-bots-'));
+  const bankPath = join(dir, 'bank.db');
+  writeTestBank(bankPath, 24);
+  const app = await startTestApp({ bankPath });
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    const me = (await call(app.base, '/api/join', { method: 'POST', body: { name: 'Знатоки' } })).data;
+    let r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': me.token },
+      body: { format: 'json', json: JSON.stringify(makeQuestions('Знатоки')) },
+    });
+    assert.equal(r.status, 200);
+
+    r = await call(app.base, '/api/admin/bots', { method: 'POST', headers: admin, body: { count: 2 } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(
+      r.data.added.map((b) => b.name),
+      ['Бот 1', 'Бот 2']
+    );
+
+    let st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.canStart, true);
+    const bots = st.data.teams.filter((t) => t.isBot);
+    assert.equal(bots.length, 2);
+    assert.ok(bots.every((b) => b.submitted && b.questionsCount === 6));
+
+    // удалить можно только последнего бота
+    r = await call(app.base, '/api/admin/bots/remove', { method: 'POST', headers: admin, body: { teamId: bots[0].id } });
+    assert.equal(r.status, 409);
+    r = await call(app.base, '/api/admin/bots/remove', { method: 'POST', headers: admin, body: { teamId: bots[1].id } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.name, 'Бот 2');
+    r = await call(app.base, '/api/admin/bots', { method: 'POST', headers: admin, body: { count: 1 } });
+    assert.equal(r.data.added[0].name, 'Бот 2');
+
+    r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+    st = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(st.data.question.authorName, 'Знатоки');
+    assert.ok(st.data.leaderboard.some((row) => row.isBot === true && row.name === 'Бот 1'));
+
+    // после старта ботов добавлять/убирать нельзя
+    r = await call(app.base, '/api/admin/bots', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 409);
+    r = await call(app.base, '/api/admin/bots/remove', { method: 'POST', headers: admin, body: { teamId: bots[0].id } });
+    assert.equal(r.status, 409);
+  } finally {
+    app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // без банка — понятная ошибка 409
+  const app2 = await startTestApp({ bankPath: null });
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    await call(app2.base, '/api/join', { method: 'POST', body: { name: 'Альфа' } });
+    const r = await call(app2.base, '/api/admin/bots', { method: 'POST', headers: admin, body: { count: 1 } });
+    assert.equal(r.status, 409);
+    assert.match(r.data.error, /банк LQUIZ не найден/);
+  } finally {
+    app2.close();
+  }
+});
+
+function sseOpen(base, path, headers = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 8000);
+  return fetch(base + path, { headers, signal: ac.signal }).then((res) => {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    return {
+      status: res.status,
+      contentType: res.headers.get('content-type'),
+      async next(pred = () => true) {
+        for (;;) {
+          let idx;
+          while ((idx = buf.indexOf('\n\n')) !== -1) {
+            const raw = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            const line = raw.split('\n').find((l) => l.startsWith('data: '));
+            if (!line) continue;
+            const data = JSON.parse(line.slice(6));
+            if (pred(data)) return data;
+          }
+          const { value, done } = await reader.read();
+          if (done) return null;
+          buf += decoder.decode(value, { stream: true });
+        }
+      },
+      close() {
+        clearTimeout(timer);
+        try {
+          ac.abort();
+        } catch {
+          /* уже закрыт */
+        }
+      },
+    };
+  });
+}
+
+test('HTTP: SSE — состояние экрана/команды/админа и пуш без опроса', async () => {
+  const app = await startTestApp();
+  let pub = null;
+  let teamSse = null;
+  let admSse = null;
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    assert.equal((await fetch(`${app.base}/api/admin/events`)).status, 401);
+    assert.equal((await fetch(`${app.base}/api/team/events?token=bad-token`)).status, 401);
+
+    // публичный поток: первое событие — состояние main
+    pub = await sseOpen(app.base, '/api/public/events');
+    assert.equal(pub.status, 200);
+    assert.match(pub.contentType, /text\/event-stream/);
+    const first = await pub.next((d) => d && d.ok && d.room === 'main');
+    assert.ok(first, 'первое SSE-событие public');
+    assert.equal(first.teams.length, 0);
+
+    // вход команды → пуш приходит без ручного опроса /api/public/state
+    const joined = await call(app.base, '/api/join', { method: 'POST', body: { name: 'Пуш-команда' } });
+    assert.equal(joined.status, 200);
+    const pushed = await pub.next((d) => d && d.ok && d.teams && d.teams.some((t) => t.name === 'Пуш-команда'));
+    assert.ok(pushed, 'SSE-пуш о входе команды');
+
+    // поток команды: первое событие — состояние этой команды
+    teamSse = await sseOpen(app.base, `/api/team/events?token=${joined.data.token}`);
+    assert.equal(teamSse.status, 200);
+    const teamState = await teamSse.next((d) => d && d.ok && d.team);
+    assert.equal(teamState.team.name, 'Пуш-команда');
+
+    // поток админа: состояние с комнатой и списком комнат
+    admSse = await sseOpen(app.base, '/api/admin/events', { 'x-admin-token': 'test-admin-token' });
+    assert.equal(admSse.status, 200);
+    const adm = await admSse.next((d) => d && d.ok && d.room && Array.isArray(d.rooms));
+    assert.equal(adm.room.id, 'main');
+    assert.ok(adm.rooms.some((r) => r.id === 'main'));
+
+    // SSE-пуш из админ-потока при изменении настроек (без опроса /api/admin/state)
+    const set = await call(app.base, '/api/admin/settings', {
+      method: 'POST',
+      headers: admin,
+      body: { questionTimeMs: 30000 },
+    });
+    assert.equal(set.status, 200);
+    const changed = await admSse.next((d) => d && d.ok && d.game && d.game.questionTimeMs === 30000);
+    assert.ok(changed, 'SSE-пуш админу об изменении настроек');
+  } finally {
+    pub?.close();
+    teamSse?.close();
+    admSse?.close();
+    app.close();
   }
 });

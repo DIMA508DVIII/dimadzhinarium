@@ -60,6 +60,21 @@
   </section>
 
   <section id="app" hidden style="display:grid; gap:14px">
+    <div class="card" id="rooms-card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div><b>Комната:</b> <span id="room-code"></span> <span class="muted" id="room-title"></span></div>
+          <div class="muted" id="room-links"></div>
+        </div>
+        <div class="row">
+          <input id="room-title-input" placeholder="название новой комнаты" maxlength="80" style="width:200px">
+          <button id="create-room-btn" class="secondary">Создать комнату</button>
+        </div>
+      </div>
+      <div class="muted" id="rooms-list" style="margin-top:8px; display:grid; gap:4px"></div>
+      <div class="err" id="room-error"></div>
+    </div>
+
     <div class="card">
       <div class="row" style="justify-content:space-between">
         <div>
@@ -84,6 +99,7 @@
       </div>
       <div id="start-box" style="margin-top:10px">
         <button id="start-btn" disabled>Стартовать игру</button>
+        <button id="add-bot-btn" class="secondary" title="Ботовая команда: пакет из 6 случайных вопросов банка LQUIZ">+ Бот</button>
         <span id="start-hint" class="muted"></span>
       </div>
       <div id="flash" class="ok" style="margin-top:8px"></div>
@@ -150,8 +166,11 @@
 <script>
 (() => {
   const LS_TOKEN = 'dim_admin_token';
+  const ROOM = new URLSearchParams(location.search).get('room') || 'main';
   const $ = (id) => document.getElementById(id);
   let token = localStorage.getItem(LS_TOKEN) || '';
+  let es = null;
+  let lastSseAt = 0;
   let overrides = {};
   let lastQuestionId = null;
   let state = null;
@@ -168,8 +187,11 @@
   void esc; // экранирование обязательно для всего, что попадает в innerHTML (данные команд/вопросов)
 
   async function api(path, { method = 'GET', body } = {}) {
+    const url = path.startsWith('/api/')
+      ? `${path}${path.includes('?') ? '&' : '?'}room=${encodeURIComponent(ROOM)}`
+      : path;
     const headers = { 'content-type': 'application/json', 'x-admin-token': token };
-    const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
     let data = null;
     try { data = await res.json(); } catch { data = { ok: false, error: 'ответ сервера не JSON' }; }
     return { status: res.status, data };
@@ -192,7 +214,39 @@
     token = $('token-input').value.trim();
     localStorage.setItem(LS_TOKEN, token);
     $('token-error').textContent = '';
-    poll();
+    startLive();
+  });
+
+  // ---- комнаты ----
+  $('create-room-btn').addEventListener('click', async () => {
+    $('room-error').textContent = '';
+    const title = $('room-title-input').value.trim();
+    const { data } = await api('/api/rooms', { method: 'POST', body: title ? { title } : {} });
+    if (!data.ok) { $('room-error').textContent = data.error || 'не удалось создать комнату'; return; }
+    // мастер-токен остаётся текущим (подходит к любой комнате); токен новой комнаты запоминаем
+    try {
+      const map = JSON.parse(localStorage.getItem('dim_admin_room_tokens') || '{}');
+      map[data.room.id] = data.room.adminToken;
+      localStorage.setItem('dim_admin_room_tokens', JSON.stringify(map));
+    } catch { /* localStorage недоступен */ }
+    location.href = `/admin?room=${encodeURIComponent(data.room.id)}`;
+  });
+
+  // ---- ботовые команды ----
+  $('add-bot-btn').addEventListener('click', async () => {
+    const { data } = await api('/api/admin/bots', { method: 'POST', body: { count: 1 } });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = `Добавлен бот: ${data.added.map((b) => b.name).join(', ')} — пакет из банка LQUIZ`;
+    await poll();
+  });
+
+  $('teams-body').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-remove-bot]');
+    if (!btn) return;
+    const { data } = await api('/api/admin/bots/remove', { method: 'POST', body: { teamId: Number(btn.dataset.removeBot) } });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = `Бот «${data.name}» убран из лобби`;
+    await poll();
   });
 
   $('apply-settings').addEventListener('click', async () => {
@@ -326,6 +380,23 @@
     const lobby = g.status === 'questions';
     const paused = Boolean(g.paused);
     $('status-text').textContent = { questions: 'лобби (сбор пакетов)', playing: 'идёт игра', finished: 'игра завершена' }[g.status] || g.status;
+
+    // комната и список комнат
+    $('room-code').textContent = st.room ? st.room.id : ROOM;
+    $('room-title').textContent = st.room && st.room.title ? `— ${st.room.title}` : '';
+    $('room-links').innerHTML =
+      `команда: <a href="/r/${encodeURIComponent(ROOM)}" target="_blank">/r/${esc(ROOM)}</a> · ` +
+      `экран: <a href="/screen?room=${encodeURIComponent(ROOM)}" target="_blank">/screen?room=${esc(ROOM)}</a>`;
+    let roomTokens = {};
+    try { roomTokens = JSON.parse(localStorage.getItem('dim_admin_room_tokens') || '{}'); } catch { roomTokens = {}; }
+    $('rooms-list').innerHTML = (st.rooms || []).map((r) => {
+      const adminHref = `/admin?room=${encodeURIComponent(r.id)}&token=${encodeURIComponent(roomTokens[r.id] || token)}`;
+      const cur = r.id === ROOM ? ' <b>(вы здесь)</b>' : '';
+      const title = r.title ? ` — ${esc(r.title)}` : '';
+      return `<div>• <a href="${esc(adminHref)}"><b>${esc(r.id)}</b></a>${title}${cur} · ${esc(r.status)} · команд ${r.teams} · ` +
+        `<a href="/r/${encodeURIComponent(r.id)}" target="_blank">команда</a> · ` +
+        `<a href="/screen?room=${encodeURIComponent(r.id)}" target="_blank">экран</a></div>`;
+    }).join('');
     $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` +
       (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}${paused ? ' · ⏸ пауза' : ''}` : '');
     $('new-game-btn').hidden = !(g.status === 'finished' || (lobby && g.teamCount > 0));
@@ -348,6 +419,7 @@
     // лобби
     $('lobby-box').hidden = !lobby;
     $('start-box').hidden = !lobby;
+    $('add-bot-btn').hidden = !lobby;
     $('start-btn').disabled = !st.canStart;
     $('start-hint').textContent = st.startHint || (st.canStart ? 'все пакеты на месте — можно стартовать' : '');
     $('teams-body').innerHTML = st.teams.map((t, i) => {
@@ -357,12 +429,16 @@
         ? `${t.difficulty.average}/5 · ${esc(t.difficulty.label)}` +
           (t.duplicates ? `<br><span class="warn">дублей в банке: ${t.duplicates}</span>` : '')
         : '—';
-      return `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${diff}</td><td class="muted">${warns}</td></tr>`;
+      const botPill = t.isBot ? ' <span class="pill">бот</span>' : '';
+      const removeBtn = t.isBot && i === st.teams.length - 1
+        ? ` <button class="secondary" data-remove-bot="${t.id}" style="padding:2px 8px;font-size:12px">убрать</button>`
+        : '';
+      return `<tr><td>${i + 1}</td><td>${esc(t.name)}${botPill}${removeBtn}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${diff}</td><td class="muted">${warns}</td></tr>`;
     }).join('');
 
     // лидерборд (рендерим всегда — в т.ч. после финиша и при открытии админки задним числом)
     $('leaderboard').innerHTML = st.leaderboard
-      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${row.isBot ? '🤖 ' : ''}${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
       .join('');
 
     // вопрос
@@ -459,7 +535,7 @@
     if (!token) { if ($('token-box').hidden) showTokenBox(''); return; }
     try {
       const { status, data } = await api('/api/admin/state');
-      if (status === 401) { localStorage.removeItem(LS_TOKEN); token = ''; showTokenBox('Неверный токен админа'); return; }
+      if (status === 401) { localStorage.removeItem(LS_TOKEN); token = ''; stopLive(); showTokenBox('Неверный токен админа'); return; }
       if (!data.ok) { $('game-sub').textContent = `Ошибка: ${data.error}`; return; }
       renderState(data);
     } catch (e) {
@@ -467,10 +543,41 @@
     }
   }
 
+  // ---- реалтайм: SSE + запасной опрос ----
+  function connectEvents() {
+    if (es) { es.close(); es = null; }
+    if (!token || typeof EventSource === 'undefined') return;
+    es = new EventSource(`/api/admin/events?room=${encodeURIComponent(ROOM)}&token=${encodeURIComponent(token)}`);
+    es.onopen = () => { lastSseAt = Date.now(); };
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.ok) { lastSseAt = Date.now(); renderState(data); }
+      } catch { /* некорректное событие — пропускаем */ }
+    };
+    es.onerror = () => { /* EventSource переподключится сам */ };
+  }
+
+  function startLive() {
+    poll();
+    connectEvents();
+    if (!pollTimer) pollTimer = setInterval(() => { if (Date.now() - lastSseAt > 3000) poll(); }, 1000);
+  }
+
+  function stopLive() {
+    if (es) { es.close(); es = null; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  let pollTimer = null;
   const fromUrl = new URLSearchParams(location.search).get('token');
-  if (fromUrl) { token = fromUrl; localStorage.setItem(LS_TOKEN, token); history.replaceState(null, '', '/admin'); }
-  if (token) poll(); else showTokenBox('');
-  setInterval(poll, 500);
+  if (fromUrl) {
+    token = fromUrl;
+    localStorage.setItem(LS_TOKEN, token);
+    const roomParam = new URLSearchParams(location.search).get('room');
+    history.replaceState(null, '', `/admin${roomParam ? `?room=${encodeURIComponent(roomParam)}` : ''}`);
+  }
+  if (token) startLive(); else showTokenBox('');
 })();
 </script>
 </body>

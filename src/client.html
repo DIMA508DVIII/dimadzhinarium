@@ -106,6 +106,7 @@
 <div class="wrap">
   <section id="join-card" class="card">
     <h3>Вход команды</h3>
+    <div id="room-line" class="muted" style="margin-bottom:8px"></div>
     <form id="join-form" class="row">
       <input id="join-name" placeholder="Название команды" maxlength="40" required style="flex:1; min-width:200px">
       <button type="submit">Войти</button>
@@ -183,9 +184,13 @@
 <script>
 (() => {
   const LS_TOKEN = 'dim_team_token';
+  const pathRoom = /^\/r\/([a-z0-9][a-z0-9-]{1,23})\/?$/.exec(location.pathname);
+  const ROOM = (pathRoom && pathRoom[1]) || new URLSearchParams(location.search).get('room') || 'main';
   const $ = (id) => document.getElementById(id);
   let token = localStorage.getItem(LS_TOKEN) || '';
   let pollTimer = null;
+  let es = null;
+  let lastSseAt = 0;
   let state = null;
   let currentKey = null;        // "round:slot" текущего вопроса
   let lastPhase = null;         // 'question' | 'reveal'
@@ -219,6 +224,7 @@
     $('app').hidden = true;
     $('badge').hidden = true;
     $('join-error').textContent = msg;
+    $('room-line').textContent = `Комната: ${ROOM}${ROOM === 'main' ? '' : ` (адрес /r/${ROOM})`}`;
   }
 
   function renderError(el, data) {
@@ -240,21 +246,46 @@
     ev.preventDefault();
     const name = $('join-name').value.trim();
     if (!name) return;
-    const { data } = await api('/api/join', { method: 'POST', body: { name }, auth: false });
+    const { data } = await api(`/api/join?room=${encodeURIComponent(ROOM)}`, { method: 'POST', body: { name }, auth: false });
     if (!data.ok) { showJoin(data.error || 'не удалось войти'); return; }
     token = data.token;
     localStorage.setItem(LS_TOKEN, token);
     $('join-error').textContent = '';
-    poll();
-    if (!pollTimer) pollTimer = setInterval(poll, 500);
+    startLive();
   });
 
   $('leave-btn').addEventListener('click', () => {
     localStorage.removeItem(LS_TOKEN);
     token = '';
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    stopLive();
     showJoin('');
   });
+
+  // ---- реалтайм: SSE (EventSource) + запасной опрос, если поток недоступен ----
+  function connectEvents() {
+    if (es) { es.close(); es = null; }
+    if (!token || typeof EventSource === 'undefined') return;
+    es = new EventSource(`/api/team/events?token=${encodeURIComponent(token)}`);
+    es.onopen = () => { lastSseAt = Date.now(); };
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.ok) { lastSseAt = Date.now(); render(data); }
+      } catch { /* некорректное событие — пропускаем */ }
+    };
+    es.onerror = () => { /* EventSource переподключится сам */ };
+  }
+
+  function startLive() {
+    poll();
+    connectEvents();
+    if (!pollTimer) pollTimer = setInterval(() => { if (Date.now() - lastSseAt > 3000) poll(); }, 1000);
+  }
+
+  function stopLive() {
+    if (es) { es.close(); es = null; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
 
   function base64OfFile(file) {
     return new Promise((resolve, reject) => {
@@ -537,7 +568,7 @@
 
     // лидерборд
     $('leaderboard').innerHTML = st.leaderboard
-      .map((row, i) => `<tr class="${row.name === st.team.name ? 'me' : ''}"><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
+      .map((row, i) => `<tr class="${row.name === st.team.name ? 'me' : ''}"><td>${i + 1}</td><td>${row.isBot ? '🤖 ' : ''}${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
       .join('');
   }
 
@@ -549,6 +580,7 @@
       if (status === 401) {
         localStorage.removeItem(LS_TOKEN);
         token = '';
+        stopLive();
         showJoin('Токен команды не найден на сервере — войдите заново');
         return;
       }
@@ -561,8 +593,7 @@
   }
 
   if (token) {
-    poll();
-    pollTimer = setInterval(poll, 500);
+    startLive();
   } else {
     showJoin('');
   }

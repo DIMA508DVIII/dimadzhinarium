@@ -1,32 +1,42 @@
 #!/usr/bin/env node
 // ===================================================================
 //  server.mjs — HTTP-сервер «Димаджинариума» (без внешних зависимостей:
-//  node:http + node:sqlite).
+//  node:http + node:sqlite). Несколько комнат (?room=<код>, по умолчанию main),
+//  SSE-рассылка состояния, ботовые команды.
 //
 //  Страницы:
-//    GET /            — страница команды (вход, пакет JSON/DOCX, ответы)
-//    GET /admin       — админка ведущего (старт игры, фиксация вопросов)
-//  API:
-//    POST /api/join                     { name } → { team, token }
+//    GET /                — страница команды (вход, пакет JSON/DOCX, ответы)
+//    GET /r/<код>         — страница команды в комнате <код>
+//    GET /admin?room=…    — админка ведущего (комнаты, старт, фиксация, боты)
+//    GET /screen?room=…   — экран зала (проектор)
+//
+//  API (у админских/public — ?room=<код>, по умолчанию main):
+//    POST /api/join                     ?room= { name } → { team, token }
 //    GET  /api/team/state               (X-Team-Token) — + game.phase/timeLeftMs/revealLeftMs
+//    GET  /api/team/events              (X-Team-Token / ?token=) — SSE-поток состояния команды
 //    POST /api/team/package             (X-Team-Token) { format:'json', json } | { format:'docx', base64, filename }
-//    POST /api/team/answer              (X-Team-Token) { answer } — только в фазе question до дедлайна
-//    GET  /api/admin/state              (X-Admin-Token / ?token=) — canFinalize/canNext
+//    POST /api/team/answer              (X-Team-Token) { answer } | { pass: true } — в фазе question до дедлайна
+//    GET  /api/public/state|events      ?room= — экран зала (SSE — поток состояния)
+//    GET  /api/admin/state|events       (admin) ?room= — canFinalize/canNext, архив, комнаты
 //    POST /api/admin/start              (admin) { mode? } — когда все прислали пакеты
 //    POST /api/admin/finalize           (admin) { overrides?: { teamId: bool } } → фаза reveal
 //    POST /api/admin/next               (admin) — досрочно закончить показ ответа
 //    POST /api/admin/settings           (admin) { scoringMode?, questionTimeMs?, revealMs? } — до старта
-//    POST /api/admin/pause              (admin) — пауза текущего вопроса (таймер замирает)
-//    POST /api/admin/resume             (admin) — снять паузу (отсчёт с остатка)
+//    POST /api/admin/pause|resume       (admin) — пауза текущего вопроса / продолжить с остатка
 //    POST /api/admin/new-game           (admin) — финиш в архив + сброс лобби (или сброс лобби)
-//    GET  /api/public/state             — для экрана зала: статус, таймеры, вопрос (ответ — в reveal), лидерборд
-//    GET  /screen                       — страница для проектора (экран зала)
+//    POST /api/admin/bots               (admin) { count? } — добавить ботовых команд (пакет из банка LQUIZ)
+//    POST /api/admin/bots/remove        (admin) { teamId } — убрать последнего бота из лобби
+//    GET  /api/rooms                    (admin) — список комнат (мастер-токен видит все)
+//    POST /api/rooms                    (мастер-токен ADMIN_TOKEN) { title?, code? } → комната + её adminToken
 //    GET  /media/<file>                 — картинка-раздатка (из DOCX или JSON, data-URI)
 //
-//  POST /api/team/answer принимает { pass: true } — явный «ПАС» команды.
+//  Токены: мастер-токен (ADMIN_TOKEN) подходит к любой комнате; у созданных
+//  комнат свой admin_token (выдаётся при создании).
 //
-//  Таймеры: время вопроса истекло → автозакрытие; показ ответа кончился →
-//  следующий вопрос (setTimeout-планировщик + ленивый processDue на каждом запросе).
+//  Таймеры и реалтайм: фоновая тикалка (tickMs=200 мс) доводит игры по часам
+//  (processDue во всех играющих комнатах) и рассылает SSE-клиентам состояние
+//  при изменениях (и раз в секунду — синхронизация таймера). Клиенты слушают
+//  EventSource и опрашивают /state только как запасной вариант.
 //
 //  Запуск: node src/server.mjs [dbPath] [port]
 //  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB,
@@ -56,6 +66,14 @@ import {
   pauseQuestion,
   resumeQuestion,
   newGame,
+  addBotTeams,
+  removeBotTeam,
+  ensureRoom,
+  roomExists,
+  listRooms,
+  createRoom,
+  teamByToken,
+  DEFAULT_ROOM,
   MEDIA_FILE_RE,
   mimeByMediaFile,
   DEFAULT_QUESTION_TIME_MS,
@@ -104,9 +122,10 @@ async function readJson(req) {
 }
 
 /**
- * Создать приложение: { server, db, adminToken, dispose }.
+ * Создать приложение: { server, db, adminToken, mediaDir, bank, dispose }.
  * @param {{dbPath?:string, adminToken?:string|string[], serveStatic?:boolean,
- *          questionTimeMs?:number, revealMs?:number}} opts
+ *          questionTimeMs?:number, revealMs?:number, mediaDir?:string|null,
+ *          bankPath?:string|null, tickMs?:number}} opts
  */
 export function createApp({
   dbPath = ':memory:',
@@ -116,12 +135,13 @@ export function createApp({
   revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS,
   // каталог картинок-раздаток: DIM_MEDIA_DIR или <папка БД>/media (для ':memory:' — null)
   mediaDir = process.env.DIM_MEDIA_DIR || (dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'media')),
-  // банк LQUIZ для проверки дублей и сложности: DIM_BANK_DB или ../improved/hermes_chgk.db
+  // банк LQUIZ для проверки дублей/сложности и пакетов ботов: DIM_BANK_DB или ../improved/hermes_chgk.db
   // (если файла нет — дубли пропускаются, сложность считается эвристикой); null — не проверять
   bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db'),
+  tickMs = 200, // период доведения таймеров и SSE-рассылки
 } = {}) {
   const db = openDb(dbPath);
-  ensureGame(db, { questionTimeMs, revealMs });
+  ensureRoom(db, DEFAULT_ROOM, { questionTimeMs, revealMs });
   const bank = bankPath
     ? loadBank(bankPath)
     : { available: false, path: null, count: 0, entries: [], byNorm: new Map() };
@@ -133,51 +153,142 @@ export function createApp({
   }
   const adminTokens = new Set(Array.isArray(adminToken) ? adminToken : [adminToken]);
 
-  // ---- таймеры: время вопроса истекло → автозакрытие; показ ответа кончился → следующий ----
-  let timer = null;
-  function schedule() {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    let game;
-    try {
-      game = getGame(db);
-    } catch {
-      return;
-    }
-    if (game.status !== 'playing') return;
-    let dueAt = null;
-    if (game.phase === 'question' && game.deadline_at_ms != null) dueAt = game.deadline_at_ms;
-    else if (game.phase === 'reveal' && game.phase_started_at_ms != null) {
-      dueAt = game.phase_started_at_ms + game.reveal_ms;
-    }
-    if (dueAt == null) return;
-    timer = setTimeout(
-      () => {
-        try {
-          processDue(db);
-        } catch (error) {
-          console.error('timer error:', error);
-        }
-        schedule();
-      },
-      Math.max(0, dueAt - Date.now()) + 5
-    );
-    if (typeof timer.unref === 'function') timer.unref();
+  // ---- комнаты и авторизация ----
+  function roomFromUrl(url) {
+    const raw = String(url.searchParams.get('room') ?? '').trim().toLowerCase();
+    const code = raw || DEFAULT_ROOM;
+    const row = roomExists(db, code) ? db.prepare('SELECT * FROM rooms WHERE id = ?').get(code) : null;
+    if (!row) throw new GameError(`комната «${code}» не найдена`, { status: 404 });
+    return row;
   }
-  schedule();
 
-  function requireAdmin(req, url) {
-    const header = req.headers['x-admin-token'];
-    const token = (typeof header === 'string' && header) || url.searchParams.get('token') || '';
-    if (!adminTokens.has(token)) throw new GameError('нужен токен админа', { status: 401 });
+  function tokenOf(req, url, headerName) {
+    const header = req.headers[headerName];
+    return (typeof header === 'string' && header) || url.searchParams.get('token') || '';
+  }
+
+  function requireAdmin(req, url, roomRow) {
+    const token = tokenOf(req, url, 'x-admin-token');
+    if (adminTokens.has(token)) return { master: true, token };
+    if (roomRow && roomRow.admin_token && token === roomRow.admin_token) {
+      return { master: false, token };
+    }
+    throw new GameError('нужен токен админа', { status: 401 });
+  }
+
+  function requireMaster(req, url) {
+    const token = tokenOf(req, url, 'x-admin-token');
+    if (adminTokens.has(token)) return token;
+    if (!token) throw new GameError('нужен токен админа', { status: 401 });
+    if (db.prepare('SELECT id FROM rooms WHERE admin_token = ?').get(token)) {
+      throw new GameError('нужен мастер-токен (ADMIN_TOKEN)', { status: 403 });
+    }
+    throw new GameError('неверный токен админа', { status: 401 });
   }
 
   function teamToken(req, url) {
-    const header = req.headers['x-team-token'];
-    return (typeof header === 'string' && header) || url.searchParams.get('token') || '';
+    return tokenOf(req, url, 'x-team-token');
   }
+
+  // ---- SSE: сервер сам присылает состояние (изменения + таймеры) ----
+  const sseClients = new Set();
+  let sseSeq = 0;
+  const VOLATILE_KEYS = ['timeLeftMs', 'revealLeftMs', 'serverNowMs', 'deadlineAtMs'];
+
+  function signatureOf(state) {
+    if (!state || !state.game) return JSON.stringify(state);
+    const game = { ...state.game };
+    for (const k of VOLATILE_KEYS) delete game[k];
+    return JSON.stringify({ ...state, game });
+  }
+
+  function stateForClient(c) {
+    if (c.kind === 'public') return { ok: true, ...publicState(db, c.room) };
+    if (c.kind === 'admin') return { ok: true, ...adminState(db, c.room) };
+    return { ok: true, ...teamState(db, c.token) };
+  }
+
+  function pushClient(c, now) {
+    let state;
+    try {
+      state = stateForClient(c);
+    } catch (error) {
+      if (error instanceof GameError && (error.status === 401 || error.status === 404)) {
+        try {
+          c.res.end();
+        } catch {
+          /* уже закрыт */
+        }
+        sseClients.delete(c);
+        return;
+      }
+      throw error;
+    }
+    const sig = signatureOf(state);
+    if (sig !== c.lastSig || now - c.lastSentAt >= 1000) {
+      c.lastSig = sig;
+      c.lastSentAt = now;
+      try {
+        c.res.write(`data: ${JSON.stringify(state)}\n\n`);
+      } catch {
+        sseClients.delete(c);
+      }
+    }
+  }
+
+  function openSse(req, res, client) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.write('retry: 1500\n\n');
+    const c = { id: ++sseSeq, res, ...client, lastSig: null, lastSentAt: 0, lastPing: Date.now() };
+    sseClients.add(c);
+    req.on('close', () => {
+      sseClients.delete(c);
+      try {
+        res.end();
+      } catch {
+        /* уже закрыт */
+      }
+    });
+    try {
+      pushClient(c, Date.now());
+    } catch (error) {
+      console.error('sse initial:', error);
+    }
+  }
+
+  // ---- тик: доводим таймеры во всех играющих комнатах и рассылаем SSE ----
+  function tick() {
+    const now = Date.now();
+    try {
+      const rooms = new Set();
+      for (const c of sseClients) if (c.room) rooms.add(c.room);
+      for (const g of db.prepare("SELECT id FROM games WHERE status = 'playing'").all()) {
+        rooms.add(g.id);
+      }
+      for (const room of rooms) processDue(db, now, room);
+      for (const c of [...sseClients]) {
+        if (now - c.lastPing >= 15000) {
+          c.lastPing = now;
+          try {
+            c.res.write(': ping\n\n');
+          } catch {
+            sseClients.delete(c);
+            continue;
+          }
+        }
+        pushClient(c, now);
+      }
+    } catch (error) {
+      console.error('tick:', error);
+    }
+  }
+  const tickTimer = setInterval(tick, Math.max(50, Number(tickMs) || 200));
+  if (typeof tickTimer.unref === 'function') tickTimer.unref();
 
   function sendPage(res, html) {
     if (!html) throw new GameError('страница недоступна', { status: 404 });
@@ -190,15 +301,12 @@ export function createApp({
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
       const method = req.method || 'GET';
-      // ленивое доведение игры по часам (если таймер ещё не сработал) + перепланирование после ответа
-      try {
-        processDue(db);
-      } catch (error) {
-        console.error('processDue:', error);
-      }
-      res.on('finish', schedule);
 
-      if (method === 'GET' && (path === '/' || path === '/index.html')) {
+      // ---- страницы ----
+      if (
+        method === 'GET' &&
+        (path === '/' || path === '/index.html' || /^\/r\/[a-z0-9][a-z0-9-]{1,23}\/?$/.test(path))
+      ) {
         sendPage(res, pages.client);
         return;
       }
@@ -238,16 +346,23 @@ export function createApp({
         return;
       }
       if (method === 'GET' && path === '/api/health') {
-        sendJson(res, 200, { ok: true, status: getGame(db).status });
+        sendJson(res, 200, {
+          ok: true,
+          status: getGame(db, DEFAULT_ROOM).status,
+          rooms: db.prepare('SELECT COUNT(*) AS c FROM rooms').get().c,
+          sse: sseClients.size,
+        });
         return;
       }
 
       // ---- команда ----
       if (method === 'POST' && path === '/api/join') {
+        const room = roomFromUrl(url);
         const body = await readJson(req);
-        const { team, token } = joinTeam(db, body.name);
+        const { team, token } = joinTeam(db, body.name, room.id);
         sendJson(res, 200, {
           ok: true,
+          room: room.id,
           team: { id: team.id, name: team.name, position: team.position },
           token,
         });
@@ -270,16 +385,69 @@ export function createApp({
         return;
       }
 
-      // ---- админ ----
+      // ---- SSE-потоки (токен в query: EventSource не умеет заголовки) ----
+      if (method === 'GET' && path === '/api/team/events') {
+        const token = teamToken(req, url);
+        const team = teamByToken(db, token);
+        openSse(req, res, { kind: 'team', token, room: team.game_id || DEFAULT_ROOM });
+        return;
+      }
+      if (method === 'GET' && path === '/api/public/events') {
+        const room = roomFromUrl(url);
+        openSse(req, res, { kind: 'public', room: room.id });
+        return;
+      }
+      if (method === 'GET' && path === '/api/admin/events') {
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        openSse(req, res, { kind: 'admin', room: room.id });
+        return;
+      }
+
+      // ---- комнаты ----
+      if (method === 'GET' && path === '/api/rooms') {
+        const token = tokenOf(req, url, 'x-admin-token');
+        const master = adminTokens.has(token);
+        const own = master ? null : db.prepare('SELECT id FROM rooms WHERE admin_token = ?').get(token);
+        if (!master && !own) throw new GameError('нужен токен админа', { status: 401 });
+        const rooms = master ? listRooms(db) : listRooms(db).filter((r) => r.id === own.id);
+        sendJson(res, 200, { ok: true, master, rooms });
+        return;
+      }
+      if (method === 'POST' && path === '/api/rooms') {
+        requireMaster(req, url);
+        const body = await readJson(req);
+        const { room, adminToken: roomToken } = createRoom(db, {
+          code: body.code ?? null,
+          title: body.title ?? null,
+          adminToken: randomBytes(6).toString('hex'),
+          questionTimeMs,
+          revealMs,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          room: { id: room.id, title: room.title, adminToken: roomToken },
+          links: {
+            client: `/r/${room.id}`,
+            screen: `/screen?room=${room.id}`,
+            admin: `/admin?room=${room.id}&token=${roomToken}`,
+          },
+        });
+        return;
+      }
+
+      // ---- админ комнаты (?room=<код>, по умолчанию main) ----
       if (method === 'GET' && path === '/api/admin/state') {
-        requireAdmin(req, url);
-        sendJson(res, 200, { ok: true, ...adminState(db) });
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        sendJson(res, 200, { ok: true, ...adminState(db, room.id) });
         return;
       }
       if (method === 'POST' && path === '/api/admin/start') {
-        requireAdmin(req, url);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
         const body = await readJson(req);
-        const game = startGame(db, { mode: body.mode });
+        const game = startGame(db, { mode: body.mode }, room.id);
         sendJson(res, 200, {
           ok: true,
           game: {
@@ -293,26 +461,33 @@ export function createApp({
         return;
       }
       if (method === 'POST' && path === '/api/admin/finalize') {
-        requireAdmin(req, url);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
         const body = await readJson(req);
-        const result = finalizeQuestion(db, { overrides: body.overrides });
+        const result = finalizeQuestion(db, { overrides: body.overrides, room: room.id });
         sendJson(res, 200, { ok: true, ...result });
         return;
       }
       if (method === 'POST' && path === '/api/admin/next') {
-        requireAdmin(req, url);
-        const result = advanceAfterReveal(db, { force: true });
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const result = advanceAfterReveal(db, { force: true, room: room.id });
         sendJson(res, 200, { ok: true, advanced: result.advanced, finished: result.finished });
         return;
       }
       if (method === 'POST' && path === '/api/admin/settings') {
-        requireAdmin(req, url);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
         const body = await readJson(req);
-        const game = updateSettings(db, {
-          scoringMode: body.scoringMode ?? body.mode,
-          questionTimeMs: body.questionTimeMs,
-          revealMs: body.revealMs,
-        });
+        const game = updateSettings(
+          db,
+          {
+            scoringMode: body.scoringMode ?? body.mode,
+            questionTimeMs: body.questionTimeMs,
+            revealMs: body.revealMs,
+          },
+          room.id
+        );
         sendJson(res, 200, {
           ok: true,
           scoringMode: game.scoring_mode,
@@ -322,20 +497,23 @@ export function createApp({
         return;
       }
       if (method === 'POST' && path === '/api/admin/pause') {
-        requireAdmin(req, url);
-        const result = pauseQuestion(db);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const result = pauseQuestion(db, { room: room.id });
         sendJson(res, 200, { ok: true, remainingMs: result.remainingMs });
         return;
       }
       if (method === 'POST' && path === '/api/admin/resume') {
-        requireAdmin(req, url);
-        const result = resumeQuestion(db);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const result = resumeQuestion(db, { room: room.id });
         sendJson(res, 200, { ok: true, remainingMs: result.remainingMs });
         return;
       }
       if (method === 'POST' && path === '/api/admin/new-game') {
-        requireAdmin(req, url);
-        const result = newGame(db);
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const result = newGame(db, { room: room.id });
         sendJson(res, 200, {
           ok: true,
           archived: result.archived ? { id: result.archived.id } : null,
@@ -343,8 +521,25 @@ export function createApp({
         });
         return;
       }
+      if (method === 'POST' && path === '/api/admin/bots') {
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const body = await readJson(req);
+        const result = addBotTeams(db, { count: body.count ?? 1, room: room.id, bank, mediaDir });
+        sendJson(res, 200, { ok: true, added: result.added });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/bots/remove') {
+        const room = roomFromUrl(url);
+        requireAdmin(req, url, room);
+        const body = await readJson(req);
+        const result = removeBotTeam(db, body.teamId, room.id);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
       if (method === 'GET' && path === '/api/public/state') {
-        sendJson(res, 200, { ok: true, ...publicState(db) });
+        const room = roomFromUrl(url);
+        sendJson(res, 200, { ok: true, ...publicState(db, room.id) });
         return;
       }
 
@@ -364,14 +559,24 @@ export function createApp({
   });
 
   function dispose() {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
+    clearInterval(tickTimer);
+    for (const c of [...sseClients]) {
+      try {
+        c.res.end();
+      } catch {
+        /* уже закрыт */
+      }
     }
+    sseClients.clear();
     try {
       server.close();
     } catch {
       /* уже закрыт */
+    }
+    try {
+      server.closeAllConnections?.();
+    } catch {
+      /* не поддерживается */
     }
     try {
       db.close();
@@ -382,6 +587,7 @@ export function createApp({
 
   return { server, db, adminToken, mediaDir, bank, dispose };
 }
+
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dbPath = process.env.DIM_DB || process.argv[2] || join(process.cwd(), 'dimadzhinarium.db');
@@ -394,10 +600,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db');
   const { server, mediaDir, bank } = createApp({ dbPath, adminToken, questionTimeMs, revealMs, bankPath });
   server.listen(port, host, () => {
-    console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
-    console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
+    console.log(`Димаджинариум: http://${host}:${port}/ — страница команды (комната по умолчанию main)`);
+    console.log(`              http://${host}:${port}/r/<код> — команда в комнате <код>`);
+    console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка (комнаты, боты, комнаты выс.)`);
     console.log(`              http://${host}:${port}/screen — экран зала (проектор)`);
-    console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'}`);
+    console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'} (мастер-токен: любая комната)`);
+    console.log('SSE: /api/team/events, /api/admin/events, /api/public/events (рассылка каждые 200 мс при изменениях)');
     console.log(
       `Таймер: вопрос ${questionTimeMs / 1000} с, показ ответа ${revealMs / 1000} с ` +
         '(меняется в админке до старта или env QUESTION_TIME_MS/REVEAL_MS)'

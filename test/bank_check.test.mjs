@@ -27,12 +27,24 @@ function makeBank(rows) {
   const path = join(dir, 'bank.db');
   const db = new DatabaseSync(path);
   db.exec(
-    'CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT, package_id TEXT)'
+    `CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT,
+       package_id TEXT, accepted_answers TEXT, rejected_answers TEXT, needs_media INTEGER)`
   );
   const ins = db.prepare(
-    'INSERT INTO question_bank (question_key, question_text, answer, package_id) VALUES (?, ?, ?, ?)'
+    `INSERT INTO question_bank (question_key, question_text, answer, package_id, accepted_answers,
+       rejected_answers, needs_media) VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
-  rows.forEach((r, i) => ins.run(`K${i}`, r.text, r.answer, r.packageId ?? 'BANK'));
+  rows.forEach((r, i) =>
+    ins.run(
+      `K${i}`,
+      r.text,
+      r.answer,
+      r.packageId ?? 'BANK',
+      r.acceptedAnswers ?? null,
+      r.rejectedAnswers ?? null,
+      r.needsMedia ?? 0
+    )
+  );
   db.close();
   return { dir, path };
 }

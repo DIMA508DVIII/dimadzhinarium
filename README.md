@@ -6,6 +6,8 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 верная команда получает `(N−1) − k`, автор — `k`; при `k = 0` и `k = N−1` очков не получает никто.
 Есть режим «хардкор» (автор получает столько же, сколько верная команда). Игра — онлайн через
 веб-клиент: страница команды (JSON-пакет или DOCX с картинками-раздатками), админка ведущего и экран зала.
+На одном сервере можно вести **несколько комнат** (параллельные игры), добавлять **ботовые команды**,
+а состояние страниц обновляется в реальном времени по **SSE**.
 
 Полные правила и требования к вопросам — [`RULES.md`](RULES.md).
 
@@ -17,25 +19,25 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | Файл | Что это |
 |---|---|
 | `RULES.md` | правила: ход игры, таблица очков, требования к вопросам, зачёт LQUIZ |
-| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive`, `packages`, `questions` (accepted/rejected, finalized_at, media_file/media_mime/media_kind), `submissions` (+is_pass — ПАС), `score_events`, `v_team_totals` |
+| `schema.sql` | SQLite: `rooms` (код комнаты, свой `admin_token`), `teams` (+game_id, token, position, is_bot; UNIQUE(game_id, name)), `games` (id = код комнаты; team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive` (+game_id), `packages`, `questions` (accepted/rejected, finalized_at, media_file/media_mime/media_kind), `submissions` (+is_pass — ПАС), `score_events`, `v_team_totals` |
 | `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`); вызывает `bank_check` |
 | `src/bank_check.mjs` | дубли против банка LQUIZ (точные / похожие: шинглы, Жаккар, вложенность) и эвристика сложности 1…5 |
 | `src/docx_parse.mjs` | разбор DOCX (порт из движка LQUIZ, без зависимостей) |
-| `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
-| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд, картинки-раздатки (DOCX/JSON → media-каталог), `submitAnswer(…, {pass})` |
-| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/screen` — экран зала, `/media/<файл>` — картинки, `/api/*` |
+| `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` + миграции (включая пересборку `teams` под комнаты) |
+| `src/game.mjs` | логика: комнаты (`ensureRoom`, `createRoom`, `listRooms`; у всех функций параметр `room`, по умолчанию `main`), лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд, картинки-раздатки (DOCX/JSON → media-каталог), `submitAnswer(…, {pass})`, боты (`addBotTeams`, `removeBotTeam`) |
+| `src/server.mjs` | HTTP-сервер: `/` и `/r/<код>` — команда, `/admin?room=…` — админка, `/screen?room=…` — экран зала, `/media/<файл>` — картинки, `/api/*`, SSE `/api/*/events`, комнаты (`/api/rooms`), боты (`/api/admin/bots`) |
 | `src/client.html`, `src/admin.html`, `src/screen.html` | страницы команды, ведущего и экран для зала (проектор) |
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 66 тестов `node:test` (scoring, answer_clean, валидатор + банк/сложность, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, HTTP-сервер, HTML-скрипты, миграция БД) |
+| `test/*.test.mjs` | 72 теста `node:test` (scoring, answer_clean, валидатор + банк/сложность, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, комнаты, боты, HTTP-сервер + комнаты/боты/SSE, HTML-скрипты, миграция БД) |
 
 Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
 
 ```bash
-npm test                   # node --test test/*.test.mjs — 66 тестов
+npm test                   # node --test test/*.test.mjs — 72 теста
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
 npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_TG × 6 через HTTP (нужен банк LQUIZ)
@@ -43,8 +45,8 @@ npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_
 
 ## Решения по открытым вопросам (согласовано)
 
-1. **Формат игры** — онлайн через веб-клиент (как LQUIZ: страница команды, опрос состояния, админка ведущего).
-2. **Бот** — офлайн-валидатор присланных вопросов; дополнительно в игру можно добавлять ботовые команды.
+1. **Формат игры** — онлайн через веб-клиент (как LQUIZ: страница команды, админка ведущего, экран зала; состояние приходит по SSE, опрос — запасной вариант).
+2. **Бот** — офлайн-валидатор присланных вопросов; дополнительно в игру можно добавлять ботовые команды (пакет бота — 6 вопросов банка LQUIZ).
 3. **Зачёт** — как в LQUIZ (`answer` + `accepted_answers`/`rejected_answers`, нормализация LQUIZ).
 4. **Порядок вопросов** — в раунде r слот i = вопрос №r команды с позицией i (1-й от первой, 2-й от второй…).
 5. **Режим «хардкор»** — дополнительно к обычному: автор получает столько же, сколько верная команда
@@ -59,11 +61,12 @@ npm run server                       # node src/server.mjs [dbPath] [port]; по
 ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 # env: QUESTION_TIME_MS (по умолчанию 60000), REVEAL_MS (8000), ADMIN_TOKEN, HOST, DIM_DB,
 #      DIM_MEDIA_DIR (каталог картинок-раздаток; по умолчанию <папка БД>/media),
-#      DIM_BANK_DB (банк LQUIZ для проверки дублей; по умолчанию ../improved/hermes_chgk.db)
+#      DIM_BANK_DB (банк LQUIZ: дубли, сложность, пакеты ботов; по умолчанию ../improved/hermes_chgk.db)
 ```
 
-- **Команда**: открывает `http://<host>:<port>/` → вводит название → вставляет JSON пакета в поле или
-  импортирует `.docx` (разбор как в LQUIZ: `Вопрос N.` / `Ответ:` / `Зачёт:` / `Комментарий:`).
+- **Команда**: открывает `http://<host>:<port>/` (комната `main`) или `http://<host>:<port>/r/<код>`
+  → вводит название → вставляет JSON пакета в поле или импортирует `.docx`
+  (разбор как в LQUIZ: `Вопрос N.` / `Ответ:` / `Зачёт:` / `Комментарий:`).
   Пакет проверяется валидатором (ровно 6 вопросов, требования [`RULES.md`](RULES.md)); ошибки
   показываются списком, пакет можно переотправить до старта.
 - **Админ**: `http://<host>:<port>/admin?token=<ADMIN_TOKEN>` — видит команды, статус пакетов
@@ -99,16 +102,37 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 - **JSON-пакет**: `{ "team": "…", "questions": [ { "text", "answer", "accepted_answers", "rejected_answers", "commentary", "image": "data:image/png;base64,…" } ] }`
   (или просто массив вопросов). Хвост «Зачёт: …» в `answer` разбирается как в LQUIZ и сохраняется
   в `accepted_answers`.
-- **API** (JSON): `POST /api/join`, `GET /api/team/state` (в `game`: `phase`, `timeLeftMs`,
+- **Комнаты (несколько игр)**: `POST /api/rooms` (только мастер-токен `ADMIN_TOKEN`) `{ title?, code? }`
+  → `{ room: { id, title, adminToken }, links }`; код — 4 символа (`a-z0-9`) или заданный. У комнаты
+  свой `admin_token` (подходит и мастер-токен). Всё в комнате изолировано: команды (одинаковые имена
+  в разных комнатах можно), вопросы, очки, архив, настройки. Адрес: команда — `/r/<код>`, админка —
+  `/admin?room=<код>&token=<токен>`, экран — `/screen?room=<код>`; у API — параметр `?room=<код>`
+  (по умолчанию `main`). `GET /api/rooms` (admin) — список комнат: мастер видит все, токен комнаты —
+  только свою; в админке — карточка «Комната» со списком комнат и кнопкой «Создать комнату».
+- **Ботовые команды**: в лобби админка → кнопка «+ Бот» (`POST /api/admin/bots { count? }`): создаётся
+  команда с `is_bot=1`, её пакет — 6 случайных вопросов банка LQUIZ (без медиа, проходящих валидатор,
+  без повторов в комнате; нужен банк — `DIM_BANK_DB`/`../improved/hermes_chgk.db`, иначе 409).
+  Боты — авторы вопросов и отвечающие команды, но сами ответы не отправляют (0 очков как игроки);
+  убрать можно последнего бота — `POST /api/admin/bots/remove { teamId }` (пока лобби).
+  В таблицах/лидерборде боты помечены «бот» / 🤖.
+- **Реалтайм (SSE)**: `GET /api/team/events?token=…`, `GET /api/admin/events?room=…&token=…`,
+  `GET /api/public/events?room=…` — `text/event-stream`; сервер сам присылает состояние
+  (`data: { ok: true, … }` — тот же формат, что `/state`) при каждом изменении и раз в секунду
+  для синхронизации таймера; фоновая тикалка (200 мс) доводит таймеры во всех играющих комнатах.
+  Клиент, админка и экран зала слушают `EventSource`, а `GET …/state` опрашивают только как запасной
+  вариант (если поток недоступен дольше 3 с).
+- **API** (JSON): `POST /api/join?room=…`, `GET /api/team/state` (в `game`: `phase`, `timeLeftMs`,
   `revealLeftMs`, `questionTimeMs`, `revealMs`, `question.mediaUrl`), `POST /api/team/package`,
-  `POST /api/team/answer` (`{ answer }` или `{ pass: true }` — ПАС; заголовок `X-Team-Token`); `GET /api/admin/state` (`canFinalize`, `canNext`), `POST /api/admin/start`,
+  `POST /api/team/answer` (`{ answer }` или `{ pass: true }` — ПАС; заголовок `X-Team-Token`);
+  `GET /api/admin/state` (`canFinalize`, `canNext`, `room`, `rooms`), `POST /api/admin/start`,
   `POST /api/admin/finalize` (`{ overrides: { teamId: true|false } }` → ответ содержит `phase: 'reveal'`,
   `revealMs`, `revealEndsAtMs`), `POST /api/admin/next` (досрочно закончить показ ответа),
   `POST /api/admin/pause` / `POST /api/admin/resume` (пауза вопроса и продолжение),
   `POST /api/admin/new-game` (финиш в архив + сброс лобби),
   `POST /api/admin/settings` (`{ scoringMode, questionTimeMs, revealMs }`, до старта),
+  `POST /api/admin/bots` / `POST /api/admin/bots/remove`, `GET/POST /api/rooms`,
   `GET /api/public/state` (статус, таймеры, вопрос/ответ в reveal, лидерборд — для `/screen`),
-  `GET /media/<файл>` (картинка-раздатка), `GET /api/health`.
+  `GET /media/<файл>` (картинка-раздатка), `GET /api/health` (`rooms`, `sse`).
 
 Смоук на реальных вопросах BINGO_TG (6 команд × 6, через HTTP):
 
@@ -135,11 +159,10 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 
 ## Что пока не реализовано
 
-- Ботовые команды в лобби: колонка `teams.is_bot` есть, интерфейса/API добавления бота нет.
 - LLM/RAG-проверка однозначности вопросов и сложности моделью — сейчас эвристика сложности
   и проверка дублей против банка (`src/bank_check.mjs`), без вызова модели.
-- Комнаты (несколько параллельных игр на одном сервере): одна игра (`games.id = 'main'`) на БД.
-- Реалтайм-транспорт: клиент и админка опрашивают состояние раз в 0.5 с (без WebSocket).
+- Боты не отвечают сами (только авторские вопросы из банка); авто-ответы бота в игре — не сделаны.
+- Транспорт — SSE (не WebSocket); этого достаточно для состояния в реальном времени.
 
 ## Тест-прогон ботами (`tools/simulate_game.mjs`)
 
@@ -192,5 +215,5 @@ k `[0:6, 1:0, 2:4, 3:5, 4:10, 5:11]`; лидер — Cool Bingo #3 (31 normal / 
 Проект вырос из LQUIZ (движок квиза, Android-приложения, бот/RAG), но здесь —
 самостоятельная игра без внешних зависимостей: зачёт и правила те же, код свой.
 От LQUIZ напрямую нужен только банк вопросов для тест-прогонов и смоука
-(`tools/simulate_game.mjs`, `tools/smoke_server.mjs`): SQLite-файл с `v_bank_playable`,
-путь — `--bank <файл>`.
+(`tools/simulate_game.mjs`, `tools/smoke_server.mjs`), проверки дублей и пакетов ботов
+(`DIM_BANK_DB`): SQLite-файл с `v_bank_playable`, путь — `--bank <файл>` / `DIM_BANK_DB`.
