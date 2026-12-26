@@ -3,101 +3,194 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Димаджинариум — команда</title>
+<title>Димаджинариум — клиент команды</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    --bg: #f8fafc;
+    --card-bg: #ffffff;
+    --text: #0f172a;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --accent: #3b82f6;
+    --danger: #ef4444;
+    --success: #10b981;
+    --warning: #f59e0b;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #10131a; color: #e6e9ef; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { padding: 14px 18px; background: #171b24; border-bottom: 1px solid #262c3a; font-weight: 700; font-size: 18px; }
-  header .sub { color: #8b93a7; font-weight: 400; font-size: 13px; margin-left: 8px; }
-  main { max-width: 760px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
-  .card { background: #171b24; border: 1px solid #262c3a; border-radius: 10px; padding: 14px 16px; }
-  h2, h3 { margin: 0 0 10px; font-size: 16px; }
-  .muted { color: #8b93a7; font-size: 13px; }
-  input, textarea, select { width: 100%; background: #0e1117; color: #e6e9ef; border: 1px solid #2d3446; border-radius: 8px; padding: 9px 10px; font: inherit; }
-  textarea { resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
-  button { background: #3b82f6; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
-  button:disabled { background: #33405a; color: #93a0b8; cursor: default; }
-  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
-  .file-btn { display: inline-block; background: #2b3446; border: 1px solid #3a4459; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 14px; }
+  body {
+    margin: 0; padding: 20px 16px 40px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  h1 { margin: 0; font-size: 26px; }
+  h3 { margin: 0 0 10px; font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .badge {
+    background: var(--danger); color: #fff; padding: 5px 14px; border-radius: 999px;
+    font-size: 13px; font-weight: 700;
+  }
+  .badge.success { background: var(--success); }
+  .badge.warning { background: var(--warning); }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  .wrap { width: 100%; max-width: 820px; display: grid; gap: 16px; }
+  .card {
+    background: var(--card-bg); border-radius: 12px; padding: 20px;
+    box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.05);
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  .ok { color: var(--success); }
+  .err { color: var(--danger); }
+  .warn { color: #b45309; }
+  input, textarea {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1;
+    font: inherit; font-size: 14px; background: #fff; color: var(--text);
+  }
+  textarea { resize: vertical; }
+  textarea:disabled, input:disabled { background: #f1f5f9; color: var(--muted); }
+  button {
+    background: var(--accent); color: #fff; border: none; padding: 11px 16px;
+    border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { opacity: 0.9; }
+  button:disabled { background: #cbd5e1; cursor: not-allowed; }
+  button.secondary { background: #e2e8f0; color: #334155; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row.stretch { align-items: stretch; }
+  .file-btn {
+    display: inline-block; background: #e2e8f0; color: #334155; border-radius: 8px;
+    padding: 10px 14px; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
   .file-btn input { display: none; }
-  .ok { color: #4ade80; }
-  .err { color: #f87171; }
-  .warn { color: #fbbf24; }
-  #q-text { white-space: pre-wrap; font-size: 16px; margin: 8px 0; }
-  table { width: 100%; border-collapse: collapse; }
-  td, th { padding: 5px 6px; border-bottom: 1px solid #242b3a; text-align: left; font-size: 14px; }
-  th { color: #8b93a7; font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
-  tr.me td { color: #93c5fd; font-weight: 600; }
-  #result-box { margin-top: 10px; font-size: 15px; }
+  #json-text { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; min-height: 150px; }
+
+  /* ---- таймер (как в LQUIZ: mm:ss + полоса) ---- */
+  #timer-box { margin: 6px 0 14px; }
+  .timer-row { display: flex; align-items: baseline; gap: 10px; }
+  #timerText { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 44px; line-height: 1; }
+  #timerText.low { color: var(--danger); }
+  #timerLabel { color: var(--muted); font-size: 14px; }
+  #timerTrack {
+    height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px;
+  }
+  #timerFill {
+    height: 100%; width: 100%; background: var(--accent); border-radius: 999px;
+    transition: width 0.12s linear, background 0.2s ease;
+  }
+  #timerFill.low { background: var(--danger); }
+
+  #q-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  #q-text { white-space: pre-wrap; font-size: 18px; line-height: 1.5; margin: 10px 0 14px; }
+  #answer-note { margin-top: 8px; min-height: 18px; font-size: 13.5px; }
+  #reveal-box { margin-top: 12px; padding: 14px; border-radius: 10px; background: #f1f5f9; border-left: 4px solid var(--accent); }
+  #reveal-box .ans { font-size: 20px; font-weight: 700; margin: 2px 0 8px; }
+  #reveal-box .verdict-ok { color: var(--success); font-weight: 700; }
+  #reveal-box .verdict-bad { color: var(--danger); font-weight: 700; }
+  #next-in { margin-top: 10px; color: var(--muted); font-size: 13.5px; }
+  #finish-box { text-align: center; padding: 10px 0; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--border); font-size: 14px; }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; font-weight: 600; }
+  tr.me td { font-weight: 700; color: #1d4ed8; }
   ul.plain { margin: 6px 0 0; padding-left: 18px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<header>Димаджинариум <span class="sub">команда</span></header>
-<main>
-  <section id="join-box" class="card">
-    <h2>Вход команды</h2>
+<header>
+  <h1>Димаджинариум</h1>
+  <span id="badge" class="badge" hidden></span>
+</header>
+
+<div class="wrap">
+  <section id="join-card" class="card">
+    <h3>Вход команды</h3>
     <form id="join-form" class="row">
       <input id="join-name" placeholder="Название команды" maxlength="40" required style="flex:1; min-width:200px">
       <button type="submit">Войти</button>
     </form>
-    <div id="join-error" class="err"></div>
+    <div id="join-error" class="err" style="margin-top:8px"></div>
   </section>
 
-  <section id="app" hidden style="display:grid; gap:14px">
-    <div class="card">
-      <div id="team-line" class="muted"></div>
-      <div id="status-line" style="margin-top:4px"></div>
-    </div>
-
-    <div class="card" id="package-box">
-      <h3>Ваш пакет вопросов</h3>
-      <p class="muted">Нужно ровно 6 вопросов. Вставьте JSON или импортируйте DOCX. Пакет можно переотправить до старта игры.</p>
-      <div id="pkg-status"></div>
-      <textarea id="json-text" rows="9" placeholder='{"team":"Название","questions":[{"text":"Текст вопроса","answer":"Ответ","accepted_answers":"Зачёт1; Зачёт2","commentary":"Комментарий"}]}'></textarea>
-      <div class="row">
-        <button id="send-json">Отправить JSON</button>
-        <label class="file-btn">Импортировать DOCX<input id="docx-file" type="file" accept=".docx"></label>
-        <span id="pkg-busy" class="muted"></span>
-      </div>
-      <div id="pkg-result"></div>
-    </div>
-
-    <div class="card" id="question-box" hidden>
-      <div id="q-head" class="muted"></div>
-      <div id="q-text"></div>
-      <div id="q-author" class="muted"></div>
-      <div id="answer-box">
-        <div class="row" style="align-items:stretch">
-          <textarea id="answer-text" rows="2" placeholder="Ваш ответ…" style="flex:1"></textarea>
-          <button id="send-answer">Ответить</button>
+  <section id="app" hidden>
+    <div class="wrap" style="padding:0">
+      <div class="card" id="lobby-card">
+        <h3>Лобби</h3>
+        <div id="lobby-line"></div>
+        <div id="pkg-status" style="margin-top:12px"></div>
+        <textarea id="json-text" placeholder='{"team":"Название","questions":[{"text":"Текст вопроса","answer":"Ответ","accepted_answers":"Зачёт1; Зачёт2","commentary":"Комментарий"}]}'></textarea>
+        <div class="row" style="margin-top:10px">
+          <button id="send-json">Отправить JSON</button>
+          <label class="file-btn">Импортировать DOCX<input id="docx-file" type="file" accept=".docx"></label>
+          <span id="pkg-busy" class="muted"></span>
         </div>
-        <div id="answer-status" class="muted" style="margin-top:6px"></div>
+        <div id="pkg-result" style="margin-top:8px"></div>
+        <div class="muted" style="margin-top:10px">Нужно ровно 6 вопросов; пакет можно переотправить до старта игры.</div>
       </div>
-      <div id="result-box"></div>
-    </div>
 
-    <div class="card">
-      <h3>Лидерборд</h3>
-      <table>
-        <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
-        <tbody id="leaderboard"></tbody>
-      </table>
-    </div>
+      <div class="card" id="game-card" hidden>
+        <div id="q-head">
+          <span id="q-progress" class="muted"></span>
+          <span id="q-author" class="muted"></span>
+        </div>
+        <div id="timer-box">
+          <div class="timer-row">
+            <span id="timerText">—</span>
+            <span id="timerLabel"></span>
+          </div>
+          <div id="timerTrack"><div id="timerFill"></div></div>
+        </div>
+        <div id="q-text"></div>
+        <div id="answer-box">
+          <div class="row stretch">
+            <textarea id="answer-text" rows="2" placeholder="Ваш ответ…" style="flex:1"></textarea>
+            <button id="send-answer">Ответить</button>
+          </div>
+          <div id="answer-note" class="muted"></div>
+        </div>
+        <div id="reveal-box" hidden>
+          <div class="muted">Правильный ответ</div>
+          <div class="ans" id="reveal-answer"></div>
+          <div id="reveal-accepted" class="muted"></div>
+          <div id="reveal-comment" class="muted" style="white-space:pre-wrap; margin-top:8px"></div>
+          <div id="reveal-mine" style="margin-top:10px"></div>
+          <div id="next-in" hidden></div>
+        </div>
+        <div id="finish-box" hidden>
+          <div style="font-size:20px; font-weight:700">🏁 Игра завершена</div>
+          <div class="muted" style="margin-top:4px">Итоги — в таблице ниже</div>
+        </div>
+      </div>
 
-    <div class="row">
-      <button id="leave-btn" style="background:#2b3446">Сменить команду (забыть токен)</button>
+      <div class="card">
+        <h3>Лидерборд</h3>
+        <table>
+          <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
+          <tbody id="leaderboard"></tbody>
+        </table>
+      </div>
+
+      <div class="row">
+        <button id="leave-btn" class="secondary">Сменить команду (забыть токен)</button>
+      </div>
     </div>
   </section>
-</main>
+</div>
+
 <script>
 (() => {
   const LS_TOKEN = 'dim_team_token';
   const $ = (id) => document.getElementById(id);
   let token = localStorage.getItem(LS_TOKEN) || '';
-  let currentQuestion = null;
   let pollTimer = null;
+  let state = null;
+  let currentKey = null;        // "round:slot" текущего вопроса
+  let lastPhase = null;         // 'question' | 'reveal'
+  let deadlineLocal = 0;        // Date.now()-дедлайн ответа
+  let totalMs = 0;
+  let revealDeadlineLocal = 0;
+  let paintInterval = null;
+  let lockedForQuestion = null; // key вопроса, на котором уже истекло время
 
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -110,18 +203,26 @@
     return { status: res.status, data };
   }
 
+  function fmt(ms) {
+    const totalSec = Math.ceil(Math.max(0, ms) / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = String(totalSec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
   function showJoin(msg = '') {
-    $('join-box').hidden = false;
+    $('join-card').hidden = false;
     $('app').hidden = true;
+    $('badge').hidden = true;
     $('join-error').textContent = msg;
   }
 
   function renderError(el, data) {
-    // Всё, что идёт в innerHTML, экранируется esc() (ошибки могут содержать имя команды/текст).
-    const parts = [`❌ ${esc(data.error || 'ошибка')}`];
+    // innerHTML только через esc(): ошибки могут содержать имена команд/текст вопросов
+    const parts = [`<div class="err">❌ ${esc(data.error || 'ошибка')}</div>`];
     const errs = data.details && data.details.errors;
     if (Array.isArray(errs) && errs.length) {
-      parts.push('<ul class="plain">' + errs.map((e) => `<li>${esc(e)}</li>`).join('') + '</ul>');
+      parts.push('<ul class="plain err">' + errs.map((e) => `<li>${esc(e)}</li>`).join('') + '</ul>');
     }
     el.innerHTML = parts.join('');
   }
@@ -141,6 +242,7 @@
     localStorage.setItem(LS_TOKEN, token);
     $('join-error').textContent = '';
     poll();
+    if (!pollTimer) pollTimer = setInterval(poll, 500);
   });
 
   $('leave-btn').addEventListener('click', () => {
@@ -177,9 +279,7 @@
     }
   }
 
-  $('send-json').addEventListener('click', () => {
-    sendPackage({ format: 'json', json: $('json-text').value });
-  });
+  $('send-json').addEventListener('click', () => sendPackage({ format: 'json', json: $('json-text').value }));
 
   $('docx-file').addEventListener('change', async (ev) => {
     const file = ev.target.files && ev.target.files[0];
@@ -195,76 +295,177 @@
 
   $('send-answer').addEventListener('click', async () => {
     const answer = $('answer-text').value.trim();
-    if (!answer) { $('answer-status').textContent = 'Введите ответ'; return; }
+    if (!answer) { $('answer-note').textContent = 'Введите ответ'; return; }
     const { data } = await api('/api/team/answer', { method: 'POST', body: { answer } });
-    $('answer-status').textContent = data.ok ? '✅ Ответ отправлен (можно изменить до фиксации)' : `❌ ${data.error}`;
-    poll();
+    if (data.ok) {
+      $('answer-note').innerHTML = `<span class="ok">✅ Ответ отправлен: «${esc(answer)}»</span> <span class="muted">(можно изменить до конца времени)</span>`;
+    } else {
+      $('answer-note').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`;
+      poll();
+    }
   });
 
-  function renderState(st) {
-    $('join-box').hidden = true;
+  // ---- таймер (как в LQUIZ) ----
+  function lockAnswer(lock, noteText) {
+    $('answer-text').disabled = lock;
+    $('send-answer').disabled = lock;
+    if (lock && noteText) $('answer-note').innerHTML = `<span class="warn">${esc(noteText)}</span>`;
+  }
+
+  function paintTimer() {
+    if (!state || state.game.status !== 'playing' || !state.question) return;
+    const g = state.game;
+    const q = state.question;
+    if (g.phase === 'question' && !q.finalized) {
+      const left = Math.max(0, deadlineLocal - Date.now());
+      $('timerText').textContent = fmt(left);
+      const pct = totalMs > 0 ? Math.max(0, Math.min(100, (left / totalMs) * 100)) : 0;
+      $('timerFill').style.width = `${pct}%`;
+      const low = left <= 5000;
+      $('timerText').classList.toggle('low', low);
+      $('timerFill').classList.toggle('low', low);
+      if (left <= 0) {
+        $('timerLabel').textContent = 'время вышло';
+        if (!q.isAuthor && lockedForQuestion !== currentKey) {
+          lockedForQuestion = currentKey;
+          lockAnswer(true, '⏰ Время вышло — ответы больше не принимаются');
+        }
+      } else {
+        $('timerLabel').textContent = 'на ответ';
+      }
+    } else {
+      const left = Math.max(0, revealDeadlineLocal - Date.now());
+      $('timerText').textContent = fmt(left);
+      $('timerText').classList.remove('low');
+      $('timerFill').style.width = '0%';
+      $('timerFill').classList.remove('low');
+      $('timerLabel').textContent = 'показ ответа';
+      if (!$('next-in').hidden) {
+        $('next-in').textContent = left > 0 ? `Следующий вопрос через ${Math.ceil(left / 1000)} с` : 'Следующий вопрос…';
+      }
+    }
+  }
+
+  function startPaint() {
+    if (!paintInterval) paintInterval = setInterval(paintTimer, 100);
+  }
+
+  function resetQuestionUi() {
+    currentKey = null;
+    lastPhase = null;
+    lockedForQuestion = null;
+    $('answer-text').value = '';
+    $('answer-note').textContent = '';
+    $('answer-box').hidden = false;
+    $('reveal-box').hidden = true;
+    $('finish-box').hidden = true;
+    lockAnswer(false, '');
+  }
+
+  function render(st) {
+    state = st;
+    $('join-card').hidden = true;
     $('app').hidden = false;
-    $('team-line').textContent = `Команда «${st.team.name}» · позиция ${st.team.position + 1}`;
+    $('badge').hidden = false;
+    $('badge').textContent = `Команда: ${st.team.name}`;
+    $('badge').className = 'badge success';
 
     const g = st.game;
     const submittedCount = st.teams.filter((t) => t.submitted).length;
-    if (g.status === 'questions') {
-      $('status-line').textContent = `Лобби: пакеты прислали ${submittedCount} из ${st.teams.length} команд · ждём старта от ведущего`;
-    } else if (g.status === 'playing') {
-      $('status-line').textContent = `Идёт игра · раунд ${g.currentRound} · слот ${g.currentSlot + 1} · режим: ${g.scoringMode}`;
-    } else if (g.status === 'finished') {
-      $('status-line').textContent = `Игра завершена · режим: ${g.scoringMode}`;
-    } else {
-      $('status-line').textContent = `Статус: ${g.status}`;
-    }
+    const lobby = g.status === 'questions';
 
-    // пакет
-    $('package-box').hidden = g.status !== 'questions';
-    if (st.package.submitted) {
-      const fileNote = st.package.filename ? ` · ${st.package.filename}` : '';
-      $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}</div>` + renderWarnings(st.package.warnings);
-    } else {
-      $('pkg-status').innerHTML = `<div class="warn">Пакет ещё не прислан</div>`;
-    }
-
-    // вопрос
-    const q = st.question;
-    if (!q) {
-      $('question-box').hidden = true;
-      $('result-box').innerHTML = '';
-      currentQuestion = null;
-    } else {
-      $('question-box').hidden = false;
-      $('q-head').textContent = `${g.status === 'finished' ? 'Последний вопрос' : 'Вопрос'} · раунд ${q.round} · №${q.number} из ${q.total}`;
-      $('q-text').textContent = q.text;
-      $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
-      const key = `${q.round}:${q.slot}`;
-      if (key !== currentQuestion) {
-        currentQuestion = key;
-        $('answer-text').value = q.myAnswer || '';
-        $('answer-status').textContent = q.myAnswer ? 'Ответ уже отправлен — можно изменить до фиксации' : '';
-      }
-      if (q.isAuthor) {
-        $('answer-box').hidden = true;
-        $('result-box').innerHTML = `<div class="muted">Это ваш вопрос — его зачитывает ведущий. Ваша команда не отвечает.</div>`;
-      } else if (q.finalized) {
-        $('answer-box').hidden = true;
-        const verdict = q.myCorrect === null ? '' : (q.myCorrect ? '<span class="ok">✅ верно</span>' : '<span class="err">❌ неверно</span>');
-        $('result-box').innerHTML =
-          `<div>Ваш ответ: <b>${esc(q.myAnswer || '—')}</b> ${verdict} · +${q.myPoints} очк.</div>` +
-          `<div style="margin-top:6px">Правильный ответ: <b>${esc(q.answer)}</b></div>` +
-          (q.accepted ? `<div class="muted">Зачёт: ${esc(q.accepted)}</div>` : '') +
-          (q.commentary ? `<div class="muted" style="margin-top:6px; white-space:pre-wrap">${esc(q.commentary)}</div>` : '') +
-          `<div class="muted" style="margin-top:6px">Верно ответили: ${q.k} из ${g.teamCount - 1}</div>`;
+    // лобби
+    $('lobby-card').hidden = !lobby;
+    if (lobby) {
+      $('lobby-line').textContent = `Вы в лобби. Пакеты прислали: ${submittedCount} из ${st.teams.length} команд. Ждём старта от ведущего.`;
+      if (st.package.submitted) {
+        const fileNote = st.package.filename ? ` · ${st.package.filename}` : '';
+        $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}</div>` + renderWarnings(st.package.warnings);
       } else {
-        $('answer-box').hidden = false;
-        $('result-box').innerHTML = '';
-        if (q.myAnswer) $('answer-text').value = q.myAnswer;
-        $('answer-status').textContent = q.myAnswer ? 'Ответ уже отправлен — можно изменить до фиксации' : '';
+        $('pkg-status').innerHTML = '<div class="warn">Пакет ещё не прислан</div>';
       }
     }
-    if (g.status === 'finished') {
+
+    // игра
+    const playing = g.status === 'playing';
+    const finished = g.status === 'finished';
+    $('game-card').hidden = !(playing || finished);
+    $('timer-box').hidden = !playing;
+
+    if (playing && st.question) {
+      const q = st.question;
+      const key = `${q.round}:${q.slot}`;
+      const phase = g.phase;
+      const isNew = key !== currentKey;
+      const phaseChanged = phase !== lastPhase;
+      if (isNew) {
+        resetQuestionUi();
+        currentKey = key;
+      }
+      lastPhase = phase;
+
+      $('q-progress').textContent = `Раунд ${q.round} · вопрос ${q.number} из ${q.total}`;
+      $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
+      $('q-text').textContent = q.text;
+      $('finish-box').hidden = true;
+
+      if (phase === 'question' && !q.finalized) {
+        // дедлайн ставим локально от остатка, полученного с сервера (как в LQUIZ)
+        if (isNew || phaseChanged) {
+          totalMs = Number(g.questionTimeMs) || 0;
+          deadlineLocal = Date.now() + Math.max(0, Number(g.timeLeftMs) || 0);
+          lockedForQuestion = null;
+          $('reveal-box').hidden = true;
+          $('answer-box').hidden = Boolean(q.isAuthor);
+          if (!q.isAuthor) {
+            lockAnswer(false, '');
+            if (q.myAnswer) {
+              $('answer-text').value = q.myAnswer;
+              $('answer-note').innerHTML = '<span class="muted">Ответ уже отправлен — можно изменить до конца времени</span>';
+            } else {
+              $('answer-note').textContent = '';
+            }
+          }
+        } else if (!q.isAuthor && lockedForQuestion !== key) {
+          lockAnswer(false, '');
+          if (q.myAnswer && !$('answer-text').value) $('answer-text').value = q.myAnswer;
+        }
+        startPaint();
+        paintTimer();
+      } else {
+        // фаза показа ответа (reveal)
+        if (phaseChanged || isNew || !revealDeadlineLocal || revealDeadlineLocal <= Date.now() - 30000) {
+          revealDeadlineLocal = Date.now() + Math.max(0, Number(g.revealLeftMs) || 0);
+        }
+        $('answer-box').hidden = true;
+        $('reveal-box').hidden = false;
+        $('reveal-answer').textContent = q.answer || '—';
+        $('reveal-accepted').textContent = q.accepted ? `Зачёт: ${q.accepted}` : '';
+        $('reveal-comment').textContent = q.commentary || '';
+        $('reveal-comment').hidden = !q.commentary;
+        const verdict = q.isAuthor
+          ? '<span class="muted">Ваш вопрос — вы не отвечаете</span>'
+          : q.myCorrect === null
+            ? '<span class="muted">Ответ не отправлен</span>'
+            : q.myCorrect
+              ? '<span class="verdict-ok">✅ Верно</span>'
+              : '<span class="verdict-bad">❌ Неверно</span>';
+        $('reveal-mine').innerHTML = (q.isAuthor
+          ? verdict
+          : `<div>Ваш ответ: <b>${esc(q.myAnswer || '—')}</b> · ${verdict} · +${q.myPoints} очк.</div>`) +
+          `<div class="muted" style="margin-top:4px">Верно ответили: ${q.k} из ${g.teamCount - 1}</div>`;
+        $('next-in').hidden = false;
+        startPaint();
+        paintTimer();
+      }
+    } else if (finished) {
+      resetQuestionUi();
+      $('q-progress').textContent = '';
+      $('q-author').textContent = '';
+      $('q-text').textContent = '';
       $('answer-box').hidden = true;
+      $('reveal-box').hidden = true;
+      $('finish-box').hidden = false;
     }
 
     // лидерборд
@@ -283,16 +484,17 @@
         showJoin('Токен команды не найден на сервере — войдите заново');
         return;
       }
-      if (!data.ok) { $('status-line').textContent = `Ошибка: ${data.error}`; return; }
-      renderState(data);
+      if (!data.ok) { $('lobby-line').textContent = `Ошибка: ${data.error}`; return; }
+      render(data);
     } catch (e) {
-      $('status-line').textContent = `Нет связи с сервером: ${e.message}`;
+      $('badge').className = 'badge';
+      $('badge').textContent = 'Нет связи';
     }
   }
 
   if (token) {
     poll();
-    pollTimer = setInterval(poll, 1000);
+    pollTimer = setInterval(poll, 500);
   } else {
     showJoin('');
   }

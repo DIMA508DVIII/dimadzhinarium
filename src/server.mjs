@@ -33,12 +33,16 @@ import {
   joinTeam,
   submitPackage,
   startGame,
-  setScoringMode,
+  updateSettings,
   submitAnswer,
   finalizeQuestion,
+  advanceAfterReveal,
+  processDue,
   teamState,
   adminState,
   leaderboard,
+  DEFAULT_QUESTION_TIME_MS,
+  DEFAULT_REVEAL_MS,
 } from './game.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -82,22 +86,60 @@ async function readJson(req) {
 }
 
 /**
- * Создать приложение: { server, db, adminToken }.
- * @param {{dbPath?:string, adminToken?:string|string[], serveStatic?:boolean}} opts
+ * Создать приложение: { server, db, adminToken, dispose }.
+ * @param {{dbPath?:string, adminToken?:string|string[], serveStatic?:boolean,
+ *          questionTimeMs?:number, revealMs?:number}} opts
  */
 export function createApp({
   dbPath = ':memory:',
   adminToken = randomBytes(9).toString('hex'),
   serveStatic = true,
+  questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS,
+  revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS,
 } = {}) {
   const db = openDb(dbPath);
-  ensureGame(db);
+  ensureGame(db, { questionTimeMs, revealMs });
   const pages = {};
   if (serveStatic) {
     pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
     pages.admin = readFileSync(join(__dirname, 'admin.html'), 'utf8');
   }
   const adminTokens = new Set(Array.isArray(adminToken) ? adminToken : [adminToken]);
+
+  // ---- таймеры: время вопроса истекло → автозакрытие; показ ответа кончился → следующий ----
+  let timer = null;
+  function schedule() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    let game;
+    try {
+      game = getGame(db);
+    } catch {
+      return;
+    }
+    if (game.status !== 'playing') return;
+    let dueAt = null;
+    if (game.phase === 'question' && game.deadline_at_ms != null) dueAt = game.deadline_at_ms;
+    else if (game.phase === 'reveal' && game.phase_started_at_ms != null) {
+      dueAt = game.phase_started_at_ms + game.reveal_ms;
+    }
+    if (dueAt == null) return;
+    timer = setTimeout(
+      () => {
+        try {
+          processDue(db);
+        } catch (error) {
+          console.error('timer error:', error);
+        }
+        schedule();
+      },
+      Math.max(0, dueAt - Date.now()) + 5
+    );
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+  schedule();
 
   function requireAdmin(req, url) {
     const header = req.headers['x-admin-token'];
@@ -121,6 +163,13 @@ export function createApp({
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
       const method = req.method || 'GET';
+      // ленивое доведение игры по часам (если таймер ещё не сработал) + перепланирование после ответа
+      try {
+        processDue(db);
+      } catch (error) {
+        console.error('processDue:', error);
+      }
+      res.on('finish', schedule);
 
       if (method === 'GET' && (path === '/' || path === '/index.html')) {
         sendPage(res, pages.client);
@@ -197,11 +246,26 @@ export function createApp({
         sendJson(res, 200, { ok: true, ...result });
         return;
       }
+      if (method === 'POST' && path === '/api/admin/next') {
+        requireAdmin(req, url);
+        const result = advanceAfterReveal(db, { force: true });
+        sendJson(res, 200, { ok: true, advanced: result.advanced, finished: result.finished });
+        return;
+      }
       if (method === 'POST' && path === '/api/admin/settings') {
         requireAdmin(req, url);
         const body = await readJson(req);
-        const game = setScoringMode(db, body.scoringMode ?? body.mode);
-        sendJson(res, 200, { ok: true, scoringMode: game.scoring_mode });
+        const game = updateSettings(db, {
+          scoringMode: body.scoringMode ?? body.mode,
+          questionTimeMs: body.questionTimeMs,
+          revealMs: body.revealMs,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          scoringMode: game.scoring_mode,
+          questionTimeMs: game.question_time_ms,
+          revealMs: game.reveal_ms,
+        });
         return;
       }
       if (method === 'GET' && path === '/api/public/state') {
@@ -228,7 +292,24 @@ export function createApp({
     }
   });
 
-  return { server, db, adminToken };
+  function dispose() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    try {
+      server.close();
+    } catch {
+      /* уже закрыт */
+    }
+    try {
+      db.close();
+    } catch {
+      /* уже закрыта */
+    }
+  }
+
+  return { server, db, adminToken, dispose };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -237,11 +318,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const host = process.env.HOST || '127.0.0.1';
   const envToken = process.env.ADMIN_TOKEN;
   const adminToken = envToken || randomBytes(6).toString('hex');
-  const { server } = createApp({ dbPath, adminToken });
+  const questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS;
+  const revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS;
+  const { server } = createApp({ dbPath, adminToken, questionTimeMs, revealMs });
   server.listen(port, host, () => {
     console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
     console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
     console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'}`);
+    console.log(
+      `Таймер: вопрос ${questionTimeMs / 1000} с, показ ответа ${revealMs / 1000} с ` +
+        '(меняется в админке до старта или env QUESTION_TIME_MS/REVEAL_MS)'
+    );
     console.log(`БД: ${dbPath}`);
   });
 }

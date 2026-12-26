@@ -27,6 +27,8 @@ export { openDb };
 export const GAME_ID = 'main';
 export const ROUNDS = 6;
 export const QUESTIONS_PER_TEAM = ROUNDS;
+export const DEFAULT_QUESTION_TIME_MS = 60000; // время на ответ (как ROUND_TIME_MS в LQUIZ, но запас на ввод текста)
+export const DEFAULT_REVEAL_MS = 8000; // показ правильного ответа перед следующим вопросом
 
 export class GameError extends Error {
   constructor(message, { status = 400, details = null } = {}) {
@@ -46,12 +48,18 @@ function safeJson(text) {
 }
 
 /** Создать единственную игру (id='main', статус 'questions' — сбор пакетов), если её нет. */
-export function ensureGame(db) {
+export function ensureGame(db, { questionTimeMs, revealMs } = {}) {
   let game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
   if (!game) {
     db.prepare(
-      "INSERT INTO games (id, status, team_count, scoring_mode) VALUES (?, 'questions', 6, ?)"
-    ).run(GAME_ID, DEFAULT_MODE);
+      `INSERT INTO games (id, status, team_count, scoring_mode, question_time_ms, reveal_ms)
+       VALUES (?, 'questions', 6, ?, ?, ?)`
+    ).run(
+      GAME_ID,
+      DEFAULT_MODE,
+      questionTimeMs ?? DEFAULT_QUESTION_TIME_MS,
+      revealMs ?? DEFAULT_REVEAL_MS
+    );
     game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
   }
   return game;
@@ -270,16 +278,45 @@ export function submitPackage(db, token, input) {
   };
 }
 
-export function setScoringMode(db, mode) {
-  if (!MODES.includes(mode)) {
-    throw new GameError(`режим должен быть одним из: ${MODES.join(', ')}`);
-  }
+/** Настройки игры до старта: режим начисления, время на вопрос и показ ответа (мс). */
+export function updateSettings(db, { scoringMode, questionTimeMs, revealMs } = {}) {
   const game = getGame(db);
   if (game.status !== 'questions') {
-    throw new GameError('режим начисления можно менять только до старта игры', { status: 409 });
+    throw new GameError('настройки можно менять только до старта игры', { status: 409 });
   }
-  db.prepare('UPDATE games SET scoring_mode = ? WHERE id = ?').run(mode, GAME_ID);
+  const next = {
+    scoring_mode: game.scoring_mode,
+    question_time_ms: game.question_time_ms,
+    reveal_ms: game.reveal_ms,
+  };
+  if (scoringMode !== undefined) {
+    if (!MODES.includes(scoringMode)) {
+      throw new GameError(`режим должен быть одним из: ${MODES.join(', ')}`);
+    }
+    next.scoring_mode = scoringMode;
+  }
+  if (questionTimeMs !== undefined) {
+    const ms = Number(questionTimeMs);
+    if (!Number.isFinite(ms) || ms < 5000 || ms > 600000) {
+      throw new GameError('время на вопрос: от 5 до 600 секунд');
+    }
+    next.question_time_ms = Math.round(ms);
+  }
+  if (revealMs !== undefined) {
+    const ms = Number(revealMs);
+    if (!Number.isFinite(ms) || ms < 1000 || ms > 120000) {
+      throw new GameError('показ ответа: от 1 до 120 секунд');
+    }
+    next.reveal_ms = Math.round(ms);
+  }
+  db.prepare(
+    'UPDATE games SET scoring_mode = ?, question_time_ms = ?, reveal_ms = ? WHERE id = ?'
+  ).run(next.scoring_mode, next.question_time_ms, next.reveal_ms, GAME_ID);
   return getGame(db);
+}
+
+export function setScoringMode(db, mode) {
+  return updateSettings(db, { scoringMode: mode });
 }
 
 /** Старт игры админом: 3…7 команд, у всех по 6 вопросов. */
@@ -304,11 +341,13 @@ export function startGame(db, { mode } = {}) {
   if (mode !== undefined && !MODES.includes(mode)) {
     throw new GameError(`режим должен быть одним из: ${MODES.join(', ')}`);
   }
+  const now = Date.now();
   db.prepare(
     `UPDATE games SET status = 'playing', team_count = ?, scoring_mode = ?,
-       current_round = 1, current_slot = 0
+       current_round = 1, current_slot = 0,
+       phase = 'question', phase_started_at_ms = ?, deadline_at_ms = ?
      WHERE id = ?`
-  ).run(teams.length, mode ?? game.scoring_mode, GAME_ID);
+  ).run(teams.length, mode ?? game.scoring_mode, now, now + game.question_time_ms, GAME_ID);
   return getGame(db);
 }
 
@@ -334,17 +373,20 @@ export function questionNumber(game, q) {
   return (q.round_no - 1) * game.team_count + q.slot_no + 1;
 }
 
-/** Ответ команды на текущий вопрос (можно переписать до фиксации). */
+/** Ответ команды на текущий вопрос (можно переписать до фиксации / конца таймера). */
 export function submitAnswer(db, token, rawAnswer) {
+  processDue(db);
   const game = getGame(db);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
   const team = teamByToken(db, token);
   const q = getCurrentQuestion(db, game);
   if (!q) throw new GameError('нет активного вопроса', { status: 409 });
+  if (game.phase !== 'question' || q.finalized_at) {
+    throw new GameError('время на ответ вышло', { status: 409 });
+  }
   if (q.author_team_id === team.id) {
     throw new GameError('на свой вопрос команда не отвечает', { status: 409 });
   }
-  if (q.finalized_at) throw new GameError('вопрос уже закрыт', { status: 409 });
   const answer = String(rawAnswer ?? '').trim();
   if (!answer) throw new GameError('пустой ответ');
   if (answer.length > 300) throw new GameError('ответ длиннее 300 символов');
@@ -361,11 +403,13 @@ export function submitAnswer(db, token, rawAnswer) {
 /**
  * Зафиксировать текущий вопрос: автопроверка зачётом LQUIZ (+ overrides
  * {teamId: true|false} от ведущего), score_events по awardQuestion,
- * переход к следующему вопросу / финал.
+ * переход в фазу показа ответа (phase='reveal'); следующий вопрос —
+ * advanceAfterReveal() / processDue().
  */
-export function finalizeQuestion(db, { overrides } = {}) {
+export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
   const game = getGame(db);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  if (game.phase !== 'question') throw new GameError('вопрос уже зафиксирован', { status: 409 });
   const q = getCurrentQuestion(db, game);
   if (!q) throw new GameError('нет активного вопроса', { status: 409 });
   if (q.finalized_at) throw new GameError('вопрос уже зафиксирован', { status: 409 });
@@ -437,21 +481,9 @@ export function finalizeQuestion(db, { overrides } = {}) {
       ).run(GAME_ID, q.id, a.teamId, a.role, a.points, k);
     }
     db.prepare('UPDATE questions SET finalized_at = CURRENT_TIMESTAMP WHERE id = ?').run(q.id);
-    let round = game.current_round;
-    let slot = game.current_slot + 1;
-    if (slot >= game.team_count) {
-      slot = 0;
-      round += 1;
-    }
-    let finished = false;
-    if (round > ROUNDS) {
-      finished = true;
-      round = ROUNDS;
-      slot = game.team_count - 1;
-    }
     db.prepare(
-      'UPDATE games SET status = ?, current_round = ?, current_slot = ? WHERE id = ?'
-    ).run(finished ? 'finished' : 'playing', round, slot, GAME_ID);
+      "UPDATE games SET phase = 'reveal', phase_started_at_ms = ?, deadline_at_ms = NULL WHERE id = ?"
+    ).run(now, GAME_ID);
     db.exec('COMMIT');
     result = {
       k,
@@ -459,14 +491,72 @@ export function finalizeQuestion(db, { overrides } = {}) {
       mode: game.scoring_mode,
       results,
       awards,
-      finished,
-      next: { round, slot },
+      phase: 'reveal',
+      revealMs: game.reveal_ms,
+      revealEndsAtMs: now + game.reveal_ms,
     };
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
   return result;
+}
+
+/**
+ * Конец фазы показа ответа → следующий вопрос (phase='question', новый дедлайн)
+ * или финал (status='finished'). force=true — ведущий нажал «Дальше» не дожидаясь таймера.
+ */
+export function advanceAfterReveal(db, { force = false, now = Date.now() } = {}) {
+  const game = getGame(db);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  if (game.phase !== 'reveal') throw new GameError('сейчас не фаза показа ответа', { status: 409 });
+  const revealEnd = (game.phase_started_at_ms ?? 0) + game.reveal_ms;
+  if (!force && now < revealEnd) {
+    return { game, advanced: false, finished: false };
+  }
+  let round = game.current_round;
+  let slot = game.current_slot + 1;
+  if (slot >= game.team_count) {
+    slot = 0;
+    round += 1;
+  }
+  if (round > ROUNDS) {
+    db.prepare("UPDATE games SET status = 'finished', deadline_at_ms = NULL WHERE id = ?").run(GAME_ID);
+    return { game: getGame(db), advanced: true, finished: true };
+  }
+  db.prepare(
+    `UPDATE games SET current_round = ?, current_slot = ?, phase = 'question',
+       phase_started_at_ms = ?, deadline_at_ms = ? WHERE id = ?`
+  ).run(round, slot, now, now + game.question_time_ms, GAME_ID);
+  return { game: getGame(db), advanced: true, finished: false };
+}
+
+/**
+ * Довести игру до актуального состояния по часам (без таймеров, лениво):
+ * время вопроса вышло → автозакрытие (finalizeQuestion); показ ответа закончился →
+ * следующий вопрос. Возвращает актуальную игру.
+ */
+export function processDue(db, now = Date.now()) {
+  for (let guard = 0; guard < 10; guard += 1) {
+    const game = getGame(db);
+    if (game.status !== 'playing') return game;
+    if (game.phase === 'question') {
+      if (game.deadline_at_ms != null && now >= game.deadline_at_ms) {
+        finalizeQuestion(db, { now });
+        continue;
+      }
+      return game;
+    }
+    if (game.phase === 'reveal') {
+      if (now >= (game.phase_started_at_ms ?? 0) + game.reveal_ms) {
+        advanceAfterReveal(db, { force: true, now });
+        continue;
+      }
+      return game;
+    }
+    return game;
+  }
+  return getGame(db);
 }
 
 export function leaderboard(db) {
@@ -481,9 +571,29 @@ export function leaderboard(db) {
     .all();
 }
 
+/** Тайминги текущей фазы: остаток времени на ответ / показ ответа. */
+function timingOf(game, now = Date.now()) {
+  const playing = game.status === 'playing';
+  return {
+    phase: game.phase,
+    questionTimeMs: game.question_time_ms,
+    revealMs: game.reveal_ms,
+    timeLeftMs:
+      playing && game.phase === 'question' && game.deadline_at_ms != null
+        ? Math.max(0, game.deadline_at_ms - now)
+        : 0,
+    revealLeftMs:
+      playing && game.phase === 'reveal' && game.phase_started_at_ms != null
+        ? Math.max(0, game.phase_started_at_ms + game.reveal_ms - now)
+        : 0,
+    deadlineAtMs: game.deadline_at_ms ?? null,
+    serverNowMs: now,
+  };
+}
+
 /** Состояние для страницы команды. */
 export function teamState(db, token) {
-  const game = getGame(db);
+  const game = processDue(db);
   const team = teamByToken(db, token);
   const teams = listTeams(db);
   const pkg = db.prepare('SELECT * FROM packages WHERE team_id = ?').get(team.id);
@@ -530,6 +640,7 @@ export function teamState(db, token) {
       currentRound: game.current_round,
       currentSlot: game.current_slot,
       totalQuestions: totalQuestions(game),
+      ...timingOf(game),
     },
     teams: teams.map((t) => ({
       id: t.id,
@@ -554,7 +665,7 @@ export function teamState(db, token) {
 
 /** Состояние для админки: команды, текущий вопрос с ответами, лидерборд. */
 export function adminState(db) {
-  const game = getGame(db);
+  const game = processDue(db);
   const teams = listTeams(db);
   const q = getCurrentQuestion(db, game);
   let question = null;
@@ -630,7 +741,10 @@ export function adminState(db) {
       currentRound: game.current_round,
       currentSlot: game.current_slot,
       totalQuestions: ROUNDS * teams.length,
+      ...timingOf(game),
     },
+    canFinalize: game.status === 'playing' && game.phase === 'question' && Boolean(question),
+    canNext: game.status === 'playing' && game.phase === 'reveal',
     teams: teams.map((t) => ({
       id: t.id,
       name: t.name,

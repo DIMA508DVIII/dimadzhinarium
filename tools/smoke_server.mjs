@@ -137,7 +137,8 @@ try {
     if (fin.k !== k) throw new Error(`вопрос ${n + 1}: k=${fin.k}, ожидали ${k}`);
     kDist[k] = (kDist[k] || 0) + 1;
     for (const a of fin.awards) expected[a.teamId] += a.points;
-    if (n === TEAMS * ROUNDS - 1 && !fin.finished) throw new Error('игра не завершилась');
+    const nxt = await call('/api/admin/next', { method: 'POST', headers: admin, body: {} });
+    if (n === TEAMS * ROUNDS - 1 && !nxt.finished) throw new Error('игра не завершилась');
   }
 
   const finalState = await call('/api/admin/state', { headers: admin });

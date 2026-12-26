@@ -81,12 +81,14 @@ function makeQuestions(teamName) {
   }));
 }
 
-async function startTestApp() {
-  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token' });
+async function startTestApp(extra = {}) {
+  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token', ...extra });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
-  return { ...app, base, close: () => app.server.close() };
+  return { ...app, base, close: () => app.dispose() };
 }
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function call(base, path, { method = 'GET', body, headers = {} } = {}) {
   const res = await fetch(base + path, {
@@ -227,7 +229,18 @@ test('HTTP: лобби 3 команд (JSON + DOCX), старт админом, 
           expected[a.teamId] += a.points;
         }
       }
-      if (fin.data.finished) finishedSeen = true;
+      assert.equal(fin.data.phase, 'reveal');
+      // в фазе показа ответа вопрос закрыт: ответы не принимаются
+      const late = await call(app.base, '/api/team/answer', {
+        method: 'POST',
+        headers: { 'x-team-token': answering[0].token },
+        body: { answer: 'поздно' },
+      });
+      assert.equal(late.status, 409);
+      // следующий вопрос (или финал)
+      const nxt = await call(app.base, '/api/admin/next', { method: 'POST', headers: admin, body: {} });
+      assert.equal(nxt.status, 200, JSON.stringify(nxt.data));
+      if (nxt.data.finished) finishedSeen = true;
     }
     assert.equal(finishedSeen, true);
 
@@ -281,6 +294,83 @@ test('HTTP: старт раньше времени и неверный токе�
       (await call(app.base, '/api/admin/state', { headers: { 'x-admin-token': 'wrong' } })).status,
       401
     );
+  } finally {
+    app.close();
+  }
+});
+
+
+test('HTTP: таймер как в LQUIZ — время вышло → автозакрытие, показ ответа → следующий вопрос', async () => {
+  const app = await startTestApp({ questionTimeMs: 600, revealMs: 600 });
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    const joined = [];
+    for (const name of ['Альфа', 'Бета', 'Гамма']) {
+      const r = await call(app.base, '/api/join', { method: 'POST', body: { name } });
+      joined.push(r.data);
+      await call(app.base, '/api/team/package', {
+        method: 'POST',
+        headers: { 'x-team-token': r.data.token },
+        body: { format: 'json', json: JSON.stringify({ questions: makeQuestions(name) }) },
+      });
+    }
+    let r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.game.phase, 'question');
+    assert.equal(r.data.question.number, 1);
+    assert.ok(r.data.game.timeLeftMs > 0 && r.data.game.timeLeftMs <= 600);
+
+    // ответ до дедлайна принимается
+    const answering = joined.filter((j) => j.team.name !== r.data.question.authorName);
+    const ans = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': answering[0].token },
+      body: { answer: 'Неверный ответ' },
+    });
+    assert.equal(ans.status, 200, JSON.stringify(ans.data));
+
+    // ждём дедлайн → вопрос закрыт автоматически (k=0: ответ неверный), фаза показа ответа
+    await sleep(800);
+    r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.game.phase, 'reveal');
+    assert.equal(r.data.question.number, 1);
+    assert.equal(r.data.question.finalized, true);
+    assert.equal(r.data.question.k, 0);
+    assert.ok(r.data.game.revealLeftMs > 0);
+
+    // команда видит правильный ответ в фазе показа
+    const teamView = await call(app.base, '/api/team/state', {
+      headers: { 'x-team-token': joined[0].token },
+    });
+    assert.equal(teamView.data.question.finalized, true);
+    assert.ok(teamView.data.question.answer);
+
+    // поздний ответ — отказ
+    const late = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': answering[0].token },
+      body: { answer: 'поздно' },
+    });
+    assert.equal(late.status, 409);
+    assert.match(late.data.error, /время на ответ вышло/);
+
+    // показ ответа закончился → вопрос 2
+    await sleep(700);
+    r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.game.phase, 'question');
+    assert.equal(r.data.question.number, 2);
+    assert.equal(r.data.question.round, 1);
+    assert.equal(r.data.question.slot, 1);
+
+    // настройки времени до старта недоступны после старта
+    const bad = await call(app.base, '/api/admin/settings', {
+      method: 'POST',
+      headers: admin,
+      body: { questionTimeMs: 30000 },
+    });
+    assert.equal(bad.status, 409);
   } finally {
     app.close();
   }

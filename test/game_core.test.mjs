@@ -9,11 +9,15 @@ import {
   finalizeQuestion,
   setScoringMode,
   adminState,
+  teamState,
   leaderboard,
   listTeams,
   getCurrentQuestion,
   getGame,
   normalizeQuestion,
+  updateSettings,
+  advanceAfterReveal,
+  processDue,
   GameError,
 } from '../src/game.mjs';
 import { scoreQuestion } from '../src/scoring.mjs';
@@ -127,12 +131,21 @@ test('зачёт «Зачёт: …» из DOCX/JSON нормализуется �
       [a.team.id, 'author', 1],
     ]
   );
-  // после фиксации игра переходит к следующему вопросу (слот 2, тот же раунд)
-  const next = getGame(db);
-  assert.equal(next.status, 'playing');
-  assert.equal(next.current_round, 1);
-  assert.equal(next.current_slot, 1);
-  assert.equal(getCurrentQuestion(db, next).author_team_id, b.team.id);
+  // после фиксации — фаза показа ответа (тот же вопрос), затем следующий
+  let game = getGame(db);
+  assert.equal(game.status, 'playing');
+  assert.equal(game.phase, 'reveal');
+  assert.equal(game.current_round, 1);
+  assert.equal(game.current_slot, 0);
+  assert.equal(getCurrentQuestion(db, game).finalized_at !== null, true);
+  assert.throws(() => finalizeQuestion(db), /уже зафиксирован/);
+  processDue(db, Date.now() + 60000 + 8000 + 100);
+  game = getGame(db);
+  assert.equal(game.phase, 'question');
+  assert.equal(game.current_round, 1);
+  assert.equal(game.current_slot, 1);
+  assert.equal(getCurrentQuestion(db, game).author_team_id, b.team.id);
+  assert.ok(game.deadline_at_ms > Date.now());
 });
 
 test('режимы normal/hardcore: N=4, k=1 → автору 1 (normal) или 2 (hardcore)', () => {
@@ -190,6 +203,7 @@ test('вся партия N=6 (36 вопросов): лидерборд совп
   let totalAwarded = 0;
   for (let n = 0; n < 36; n += 1) {
     const game = getGame(db);
+    assert.equal(game.phase, 'question');
     const q = getCurrentQuestion(db, game);
     const authorIdx = q.slot_no;
     const answering = teams.filter((t, i) => i !== authorIdx);
@@ -201,11 +215,13 @@ test('вся партия N=6 (36 вопросов): лидерборд совп
     const res = finalizeQuestion(db);
     assert.equal(res.k, k);
     assert.equal(res.answering, 5);
+    assert.equal(res.phase, 'reveal');
     const tbl = scoreQuestion(k, 5, 'normal');
     for (const a of res.awards) expected[a.teamId] += a.points;
     totalAwarded += tbl.total;
-    if (n < 35) assert.equal(res.finished, false);
-    else assert.equal(res.finished, true);
+    const adv = advanceAfterReveal(db, { force: true });
+    if (n < 35) assert.equal(adv.finished, false);
+    else assert.equal(adv.finished, true);
   }
   assert.equal(getGame(db).status, 'finished');
   const leader = leaderboard(db);
@@ -217,4 +233,76 @@ test('вся партия N=6 (36 вопросов): лидерборд совп
   const st = adminState(db);
   assert.equal(st.game.status, 'finished');
   assert.equal(st.game.totalQuestions, 36);
+});
+
+
+test('таймер: время вопроса вышло → автозакрытие (k=0), показ ответа → следующий вопрос', () => {
+  const db = openDb(':memory:');
+  const teams = [];
+  for (const name of ['Альфа', 'Бета', 'Гамма']) {
+    const { team, token } = joinTeam(db, name);
+    teams.push({ ...team, token });
+    submitJson(db, token, mkQuestions(name));
+  }
+  startGame(db);
+  let game = getGame(db);
+  assert.equal(game.phase, 'question');
+  assert.equal(game.question_time_ms, 60000);
+  assert.equal(game.reveal_ms, 8000);
+  assert.ok(game.deadline_at_ms - Date.now() <= 60000);
+  const st = adminState(db);
+  assert.equal(st.game.phase, 'question');
+  assert.ok(st.game.timeLeftMs > 0 && st.game.timeLeftMs <= 60000);
+  assert.equal(st.canFinalize, true);
+  assert.equal(st.canNext, false);
+
+  // ответ до дедлайна принимается
+  const q = getCurrentQuestion(db, game);
+  submitAnswer(db, teams[1].token, 'Неверно');
+  assert.equal(getGame(db).phase, 'question');
+
+  // время вышло → автозакрытие без ответов верных (k=0 → очков никому)
+  const t1 = Date.now() + 61000;
+  const afterDeadline = processDue(db, t1);
+  assert.equal(afterDeadline.phase, 'reveal');
+  assert.equal(afterDeadline.current_round, 1);
+  assert.equal(afterDeadline.current_slot, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM score_events').get().c, 0);
+  // в фазе показа ответы не принимаются
+  assert.throws(() => submitAnswer(db, teams[2].token, 'Поздно'), /время на ответ вышло/);
+  const stReveal = adminState(db);
+  assert.equal(stReveal.game.phase, 'reveal');
+  assert.ok(stReveal.game.revealLeftMs > 0);
+  assert.equal(stReveal.question.finalized, true);
+  assert.equal(stReveal.canFinalize, false);
+  assert.equal(stReveal.canNext, true);
+  // в состоянии команды виден правильный ответ
+  const teamSt = teamState(db, teams[0].token);
+  assert.equal(teamSt.game.phase, 'reveal');
+  assert.equal(teamSt.question.answer, q.answer);
+  assert.equal(teamSt.question.finalized, true);
+
+  // показ ответа закончился → следующий вопрос с новым дедлайном
+  const t2 = t1 + 8000 + 100;
+  const next = processDue(db, t2);
+  assert.equal(next.phase, 'question');
+  assert.equal(next.current_slot, 1);
+  assert.equal(next.current_round, 1);
+  assert.equal(next.deadline_at_ms, t2 + 60000);
+  const q2 = getCurrentQuestion(db, next);
+  assert.equal(q2.author_team_id, teams[1].id);
+});
+
+test('настройки таймера и режима (до старта): updateSettings', () => {
+  const { db } = setup(3);
+  const g = updateSettings(db, { questionTimeMs: 30000, revealMs: 3000, scoringMode: 'hardcore' });
+  assert.equal(g.question_time_ms, 30000);
+  assert.equal(g.reveal_ms, 3000);
+  assert.equal(g.scoring_mode, 'hardcore');
+  assert.throws(() => updateSettings(db, { questionTimeMs: 1000 }), /от 5 до 600 секунд/);
+  assert.throws(() => updateSettings(db, { revealMs: 100 }), /от 1 до 120 секунд/);
+  assert.throws(() => updateSettings(db, { scoringMode: 'x' }), /режим должен быть/);
+  startGame(db);
+  assert.throws(() => updateSettings(db, { questionTimeMs: 30000 }), /только до старта/);
+  assert.equal(getGame(db).question_time_ms, 30000);
 });

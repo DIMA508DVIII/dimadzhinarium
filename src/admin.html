@@ -15,6 +15,7 @@
   h2, h3 { margin: 0 0 10px; font-size: 16px; }
   .muted { color: #8b93a7; font-size: 13px; }
   input, select, textarea { background: #0e1117; color: #e6e9ef; border: 1px solid #2d3446; border-radius: 8px; padding: 8px 10px; font: inherit; }
+  input[type=number] { width: 80px; }
   button { background: #3b82f6; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
   button:disabled { background: #33405a; color: #93a0b8; cursor: default; }
   button.secondary { background: #2b3446; }
@@ -31,6 +32,18 @@
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #232b3b; font-size: 12.5px; color: #b9c2d6; }
   label.chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   label.chk input { width: 16px; height: 16px; }
+
+  /* таймер (как в LQUIZ) */
+  #timer-box { margin: 6px 0 10px; }
+  .timer-row { display: flex; align-items: baseline; gap: 10px; }
+  #timerText { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 40px; line-height: 1; }
+  #timerText.low { color: #f87171; }
+  #timerLabel { color: #8b93a7; font-size: 13.5px; }
+  #timerTrack { height: 10px; background: #232b3b; border-radius: 999px; overflow: hidden; margin-top: 6px; }
+  #timerFill { height: 100%; width: 100%; background: #3b82f6; border-radius: 999px; transition: width .12s linear, background .2s ease; }
+  #timerFill.low { background: #ef4444; }
+  #timerFill.reveal { background: #10b981; }
+  #q-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -59,6 +72,13 @@
               <option value="hardcore">hardcore (автору answering−k)</option>
             </select>
           </label>
+          <label class="muted">Время на вопрос, с:
+            <input id="qtime-input" type="number" min="5" max="600" step="5" style="margin-left:4px">
+          </label>
+          <label class="muted">Показ ответа, с:
+            <input id="rtime-input" type="number" min="1" max="120" step="1" style="margin-left:4px">
+          </label>
+          <button id="apply-settings" class="secondary">Применить</button>
         </div>
       </div>
       <div id="start-box" style="margin-top:10px">
@@ -78,6 +98,13 @@
 
     <div class="card" id="question-box" hidden>
       <div id="q-head" class="muted"></div>
+      <div id="timer-box">
+        <div class="timer-row">
+          <span id="timerText">—</span>
+          <span id="timerLabel"></span>
+        </div>
+        <div id="timerTrack"><div id="timerFill"></div></div>
+      </div>
       <div id="q-text"></div>
       <div class="answer-line"><b>Ответ:</b> <span id="q-answer"></span></div>
       <div class="answer-line muted" id="q-accepted"></div>
@@ -90,7 +117,8 @@
       </table>
       <div class="row" style="margin-top:10px">
         <button id="finalize-btn">Зафиксировать вопрос и начислить очки</button>
-        <span class="muted">Поправки чекбоксами → «Зафиксировать»; далее следующий вопрос</span>
+        <button id="next-btn" class="secondary" hidden>Дальше ▶</button>
+        <span class="muted" id="action-hint">Поправки чекбоксами → «Зафиксировать»; по истечении времени вопрос закроется сам</span>
       </div>
     </div>
 
@@ -109,8 +137,15 @@
   const $ = (id) => document.getElementById(id);
   let token = localStorage.getItem(LS_TOKEN) || '';
   let overrides = {};
-  let overridesFor = '';
   let lastQuestionId = null;
+  let state = null;
+  let lastPhase = null;
+  let lastKey = null;
+  let deadlineLocal = 0;
+  let totalMs = 0;
+  let revealDeadlineLocal = 0;
+  let paintInterval = null;
+  let manualFinalize = false;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   void esc; // экранирование обязательно для всего, что попадает в innerHTML (данные команд/вопросов)
@@ -129,6 +164,13 @@
     $('token-error').textContent = msg;
   }
 
+  function fmt(ms) {
+    const totalSec = Math.ceil(Math.max(0, ms) / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = String(totalSec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
   $('token-save').addEventListener('click', () => {
     token = $('token-input').value.trim();
     localStorage.setItem(LS_TOKEN, token);
@@ -136,22 +178,28 @@
     poll();
   });
 
-  $('mode-select').addEventListener('change', async () => {
-    const { data } = await api('/api/admin/settings', { method: 'POST', body: { scoringMode: $('mode-select').value } });
+  $('apply-settings').addEventListener('click', async () => {
+    const body = {
+      scoringMode: $('mode-select').value,
+      questionTimeMs: Math.round(Number($('qtime-input').value) * 1000),
+      revealMs: Math.round(Number($('rtime-input').value) * 1000),
+    };
+    const { data } = await api('/api/admin/settings', { method: 'POST', body });
     if (!data.ok) $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`;
-    else $('flash').textContent = `Режим: ${data.scoringMode}`;
+    else $('flash').textContent = `Настройки: режим ${data.scoringMode}, вопрос ${data.questionTimeMs / 1000} с, показ ${data.revealMs / 1000} с`;
     poll();
   });
 
   $('start-btn').addEventListener('click', async () => {
-    const mode = $('mode-select').value;
-    const { data } = await api('/api/admin/start', { method: 'POST', body: { mode } });
+    const body = { mode: $('mode-select').value };
+    const { data } = await api('/api/admin/start', { method: 'POST', body });
     if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
     $('flash').textContent = `Игра началась: ${data.game.teamCount} команд, режим ${data.game.scoringMode}`;
     poll();
   });
 
   $('finalize-btn').addEventListener('click', async () => {
+    manualFinalize = true;
     const body = {};
     const sendOverrides = {};
     for (const [teamId, val] of Object.entries(overrides)) {
@@ -159,27 +207,66 @@
     }
     if (Object.keys(sendOverrides).length) body.overrides = sendOverrides;
     const { data } = await api('/api/admin/finalize', { method: 'POST', body });
+    manualFinalize = false;
     if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
     const awardsText = data.awards.length
       ? data.awards.map((a) => `${a.role === 'author' ? 'автору' : 'верной'} +${a.points}`).join(', ')
       : 'очков никому (k=0 или k=answering)';
-    $('flash').textContent = `Вопрос закрыт: k=${data.k} из ${data.answering}; ${awardsText}.` + (data.finished ? ' Игра завершена!' : '');
+    $('flash').textContent = `Вопрос закрыт: k=${data.k} из ${data.answering}; ${awardsText}.`;
     overrides = {};
     poll();
   });
 
+  $('next-btn').addEventListener('click', async () => {
+    const { data } = await api('/api/admin/next', { method: 'POST', body: {} });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    poll();
+  });
+
+  // ---- таймер (как в LQUIZ) ----
+  function paintTimer() {
+    if (!state || state.game.status !== 'playing' || !state.question) return;
+    const g = state.game;
+    const q = state.question;
+    if (g.phase === 'question' && !q.finalized) {
+      const left = Math.max(0, deadlineLocal - Date.now());
+      $('timerText').textContent = fmt(left);
+      const pct = totalMs > 0 ? Math.max(0, Math.min(100, (left / totalMs) * 100)) : 0;
+      $('timerFill').style.width = `${pct}%`;
+      $('timerFill').classList.remove('reveal');
+      const low = left <= 5000;
+      $('timerText').classList.toggle('low', low);
+      $('timerFill').classList.toggle('low', low);
+      $('timerLabel').textContent = left > 0 ? 'на ответ' : 'время вышло — закрываем вопрос…';
+    } else {
+      const left = Math.max(0, revealDeadlineLocal - Date.now());
+      $('timerText').textContent = fmt(left);
+      $('timerText').classList.remove('low');
+      $('timerFill').classList.remove('low');
+      $('timerFill').classList.add('reveal');
+      $('timerFill').style.width = `${Math.max(0, Math.min(100, (left / (Number(g.revealMs) || 1)) * 100))}%`;
+      $('timerLabel').textContent = left > 0 ? `показ ответа · следующий вопрос через ${Math.ceil(left / 1000)} с` : 'следующий вопрос…';
+    }
+  }
+  function startPaint() { if (!paintInterval) paintInterval = setInterval(paintTimer, 100); }
+
   function renderState(st) {
+    state = st;
     $('token-box').hidden = true;
     $('app').hidden = false;
     const g = st.game;
+    const lobby = g.status === 'questions';
     $('status-text').textContent = { questions: 'лобби (сбор пакетов)', playing: 'идёт игра', finished: 'игра завершена' }[g.status] || g.status;
-    $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` + (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}` : '');
-    $('mode-select').value = g.scoringMode;
-    $('mode-select').disabled = g.status !== 'questions';
+    $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` +
+      (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}` : '');
+    if (document.activeElement !== $('mode-select')) $('mode-select').value = g.scoringMode;
+    if (document.activeElement !== $('qtime-input')) $('qtime-input').value = Math.round(g.questionTimeMs / 1000);
+    if (document.activeElement !== $('rtime-input')) $('rtime-input').value = Math.round(g.revealMs / 1000);
+    for (const id of ['mode-select', 'qtime-input', 'rtime-input', 'apply-settings']) $(id).disabled = !lobby;
 
     // лобби
-    $('lobby-box').hidden = g.status !== 'questions';
-    $('start-box').hidden = g.status !== 'questions';
+    $('lobby-box').hidden = !lobby;
+    $('start-box').hidden = !lobby;
     $('start-btn').disabled = !st.canStart;
     $('start-hint').textContent = st.startHint || (st.canStart ? 'все пакеты на месте — можно стартовать' : '');
     $('teams-body').innerHTML = st.teams.map((t, i) => {
@@ -190,44 +277,73 @@
 
     // вопрос
     const q = st.question;
-    if (!q || g.status === 'finished' && q.finalized) {
+    const phase = g.phase;
+    if (!q || g.status !== 'playing') {
       $('question-box').hidden = true;
-    } else if (q) {
-      $('question-box').hidden = false;
-      $('q-head').textContent = `Раунд ${q.round} · слот ${q.slot + 1} · вопрос ${q.number} из ${q.total} · автор: ${q.authorName}`;
-      $('q-text').textContent = q.text;
-      $('q-answer').textContent = q.answer;
-      $('q-accepted').textContent = q.accepted_answers ? `Зачёт: ${q.accepted_answers}` : '';
-      $('q-comment').textContent = q.commentary || '—';
-
-      if (q.id !== lastQuestionId) {
-        lastQuestionId = q.id;
-        overridesFor = String(q.id);
-        overrides = {};
-      }
-      $('subs-body').innerHTML = q.submissions.map((s) => {
-        const ov = overrides[s.teamId];
-        const checked = ov ? ov.correct : s.autoCorrect;
-        const auto = s.autoCorrect ? '<span class="ok">✓</span>' : '<span class="err">✗</span>';
-        const label = s.submitted ? esc(s.answer || '') : '<span class="muted">— не ответили —</span>';
-        return `<tr data-team="${s.teamId}">
-          <td>${esc(s.teamName)}</td>
-          <td>${label}</td>
-          <td>${auto}</td>
-          <td><label class="chk"><input type="checkbox" data-team="${s.teamId}" ${checked ? 'checked' : ''} ${q.finalized ? 'disabled' : ''}> засчитать</label></td>
-        </tr>`;
-      }).join('');
-      for (const cb of $('subs-body').querySelectorAll('input[type=checkbox]')) {
-        cb.addEventListener('change', () => {
-          const teamId = cb.dataset.team;
-          const row = q.submissions.find((s) => String(s.teamId) === String(teamId));
-          overrides[teamId] = { correct: cb.checked, changed: cb.checked !== row.autoCorrect };
-          if (!overrides[teamId].changed) delete overrides[teamId];
-        });
-      }
-      $('finalize-btn').disabled = q.finalized;
-      $('finalize-btn').textContent = q.finalized ? 'Вопрос уже зафиксирован' : 'Зафиксировать вопрос и начислить очки';
+      lastPhase = null;
+      lastKey = null;
+      return;
     }
+    $('question-box').hidden = false;
+    const key = `${q.round}:${q.slot}`;
+    const isNew = key !== lastKey;
+    const phaseChanged = phase !== lastPhase;
+
+    if (isNew || phaseChanged) {
+      if (phase === 'question') {
+        totalMs = Number(g.questionTimeMs) || 0;
+        deadlineLocal = Date.now() + Math.max(0, Number(g.timeLeftMs) || 0);
+      } else {
+        revealDeadlineLocal = Date.now() + Math.max(0, Number(g.revealLeftMs) || 0);
+        if (!manualFinalize) {
+          $('flash').textContent = `⏰ Время вышло — вопрос закрыт автоматически: k=${q.k} из ${q.answering}`;
+        }
+      }
+    }
+    lastPhase = phase;
+    lastKey = key;
+
+    $('q-head').textContent = `Раунд ${q.round} · слот ${q.slot + 1} · вопрос ${q.number} из ${q.total} · автор: ${q.authorName}`;
+    $('q-text').textContent = q.text;
+    $('q-answer').textContent = q.answer;
+    $('q-accepted').textContent = q.accepted_answers ? `Зачёт: ${q.accepted_answers}` : '';
+    $('q-comment').textContent = q.commentary || '—';
+
+    if (q.id !== lastQuestionId) {
+      lastQuestionId = q.id;
+      overrides = {};
+    }
+    $('subs-body').innerHTML = q.submissions.map((s) => {
+      const ov = overrides[s.teamId];
+      const checked = ov ? ov.correct : s.autoCorrect;
+      const auto = s.autoCorrect ? '<span class="ok">✓</span>' : '<span class="err">✗</span>';
+      const label = s.submitted ? esc(s.answer || '') : '<span class="muted">— не ответили —</span>';
+      const disabled = q.finalized ? 'disabled' : '';
+      return `<tr data-team="${s.teamId}">
+        <td>${esc(s.teamName)}</td>
+        <td>${label}</td>
+        <td>${auto}</td>
+        <td><label class="chk"><input type="checkbox" data-team="${s.teamId}" ${checked ? 'checked' : ''} ${disabled}> засчитать</label></td>
+      </tr>`;
+    }).join('');
+    for (const cb of $('subs-body').querySelectorAll('input[type=checkbox]')) {
+      cb.addEventListener('change', () => {
+        const teamId = cb.dataset.team;
+        const row = q.submissions.find((s) => String(s.teamId) === String(teamId));
+        overrides[teamId] = { correct: cb.checked, changed: cb.checked !== row.autoCorrect };
+        if (!overrides[teamId].changed) delete overrides[teamId];
+      });
+    }
+
+    $('finalize-btn').disabled = phase !== 'question' || q.finalized;
+    $('finalize-btn').hidden = phase === 'reveal';
+    $('next-btn').hidden = phase !== 'reveal';
+    $('action-hint').textContent = phase === 'reveal'
+      ? 'Показан правильный ответ; дальше — автоматически по таймеру или кнопкой «Дальше»'
+      : 'Поправки чекбоксами → «Зафиксировать»; по истечении времени вопрос закроется сам';
+
+    startPaint();
+    paintTimer();
 
     // лидерборд
     $('leaderboard').innerHTML = st.leaderboard
@@ -250,7 +366,7 @@
   const fromUrl = new URLSearchParams(location.search).get('token');
   if (fromUrl) { token = fromUrl; localStorage.setItem(LS_TOKEN, token); history.replaceState(null, '', '/admin'); }
   if (token) poll(); else showTokenBox('');
-  setInterval(poll, 1000);
+  setInterval(poll, 500);
 })();
 </script>
 </body>
