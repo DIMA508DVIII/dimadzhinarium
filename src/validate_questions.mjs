@@ -1,6 +1,5 @@
 // ===================================================================
-//  validate_questions.mjs — проверка пакета вопросов команды
-//  «Димаджинариума» (заготовка M0).
+//  validate_questions.mjs — проверка пакета вопросов команды «Димаджинариума».
 //
 //  Зачёт — как в LQUIZ (см. src/answer_clean.mjs):
 //    • answer — основной ответ (точная форма; хвост «Зачёт: …» допустим и
@@ -20,6 +19,7 @@
 // ===================================================================
 
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { cleanStoredAnswer, mainAnswerFrom, zachetFromAnswer } from './answer_clean.mjs';
 
 export const MAX_QUESTIONS = 6;
@@ -159,6 +159,6 @@ function main() {
   process.exit(bad > 0 ? 1 : 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

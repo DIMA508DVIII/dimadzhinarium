@@ -28,11 +28,11 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку LQUIZ |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 47 тестов `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер, HTTP-сервер) |
+| `test/*.test.mjs` | 52 теста `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер, HTTP-сервер, HTML-скрипты, миграция БД) |
 
 ```bash
 cd dimadzhinarium
-npm test                   # node --test test/*.test.mjs — 47 тестов
+npm test                   # node --test test/*.test.mjs — 52 теста
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
 npm run smoke:server       # смоук на BINGO_TG × 6 команд через HTTP
@@ -40,7 +40,7 @@ npm run smoke:server       # смоук на BINGO_TG × 6 команд чере
 
 ## Решения по открытым вопросам (согласовано)
 
-1. **Формат игры** — онлайн через веб-клиент (как LQUIZ: комнаты, длинный опрос, админка).
+1. **Формат игры** — онлайн через веб-клиент (как LQUIZ: страница команды, опрос состояния, админка ведущего).
 2. **Бот** — офлайн-валидатор присланных вопросов; дополнительно в игру можно добавлять ботовые команды.
 3. **Зачёт** — как в LQUIZ (`answer` + `accepted_answers`/`rejected_answers`, нормализация LQUIZ).
 4. **Порядок вопросов** — в раунде r слот i = вопрос №r команды с позицией i (1-й от первой, 2-й от второй…).
@@ -90,6 +90,15 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 npm run smoke:server                 # node tools/smoke_server.mjs [--packages BINGO_TG] [--seed 7]
 # → 36 вопросов, k 1..4, статус finished, сумма очков сходится (270 == 270)
 ```
+
+## Что пока не реализовано
+
+- Ботовые команды в лобби: колонка `teams.is_bot` есть, интерфейса/API добавления бота нет.
+- Офлайн-валидатор ботом (формат/дубли/сложность через RAG) — есть только прогон
+  `tools/simulate_game.mjs` и валидатор `src/validate_questions.mjs`.
+- Перерывы/паузы и комнаты: одна игра (`games.id = 'main'`) на БД.
+- Картинки и медиа в вопросах: DOCX-картинки не показываются (выдаётся предупреждение).
+- Реалтайм-транспорт: клиент и админка опрашивают состояние раз в 0.5 с (без WebSocket).
 
 ## Тест-прогон ботами (`tools/simulate_game.mjs`)
 

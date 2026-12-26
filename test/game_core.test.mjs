@@ -18,7 +18,6 @@ import {
   updateSettings,
   advanceAfterReveal,
   processDue,
-  GameError,
 } from '../src/game.mjs';
 import { scoreQuestion } from '../src/scoring.mjs';
 
@@ -233,6 +232,9 @@ test('вся партия N=6 (36 вопросов): лидерборд совп
   const st = adminState(db);
   assert.equal(st.game.status, 'finished');
   assert.equal(st.game.totalQuestions, 36);
+  assert.equal(st.question, null);
+  assert.equal(st.leaderboard.length, 6);
+  for (const row of st.leaderboard) assert.equal(row.points, expected[row.teamId]);
 });
 
 

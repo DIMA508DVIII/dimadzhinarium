@@ -101,7 +101,6 @@ try {
 
   const expected = Object.fromEntries(teams.map((t) => [t.id, 0]));
   const kDist = {};
-  let correctByRule = 0;
   // варианты верного ответа, которые сервер засчитает по зачёту LQUIZ
   // (в bank-ответах запятая — разделитель альтернатив, как в LQUIZ)
   const correctVariants = (q) => {
@@ -129,7 +128,6 @@ try {
       if (i < k) {
         // чередуем основной ответ и допустимый зачёт (проверка isAcceptedAnswer на сервере)
         answerText = variants[i % variants.length];
-        correctByRule += 1;
       }
       await call('/api/team/answer', { method: 'POST', headers: { 'x-team-token': token }, body: { answer: answerText } });
     }

@@ -8,23 +8,28 @@
 //    GET /admin       — админка ведущего (старт игры, фиксация вопросов)
 //  API:
 //    POST /api/join                     { name } → { team, token }
-//    GET  /api/team/state               (X-Team-Token)
+//    GET  /api/team/state               (X-Team-Token) — + game.phase/timeLeftMs/revealLeftMs
 //    POST /api/team/package             (X-Team-Token) { format:'json', json } | { format:'docx', base64, filename }
-//    POST /api/team/answer              (X-Team-Token) { answer }
-//    GET  /api/admin/state              (X-Admin-Token / ?token=)
+//    POST /api/team/answer              (X-Team-Token) { answer } — только в фазе question до дедлайна
+//    GET  /api/admin/state              (X-Admin-Token / ?token=) — canFinalize/canNext
 //    POST /api/admin/start              (admin) { mode? } — когда все прислали пакеты
-//    POST /api/admin/finalize           (admin) { overrides?: { teamId: bool } }
-//    POST /api/admin/settings           (admin) { scoringMode } — до старта
+//    POST /api/admin/finalize           (admin) { overrides?: { teamId: bool } } → фаза reveal
+//    POST /api/admin/next               (admin) — досрочно закончить показ ответа
+//    POST /api/admin/settings           (admin) { scoringMode?, questionTimeMs?, revealMs? } — до старта
 //    GET  /api/public/state             — статус + лидерборд
 //
+//  Таймеры: время вопроса истекло → автозакрытие; показ ответа кончился →
+//  следующий вопрос (setTimeout-планировщик + ленивый processDue на каждом запросе).
+//
 //  Запуск: node src/server.mjs [dbPath] [port]
-//  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB
+//  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB,
+//       QUESTION_TIME_MS (60000), REVEAL_MS (8000)
 // ===================================================================
 import { createServer as createHttpServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   openDb,
   ensureGame,
@@ -312,7 +317,7 @@ export function createApp({
   return { server, db, adminToken, dispose };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dbPath = process.env.DIM_DB || process.argv[2] || join(process.cwd(), 'dimadzhinarium.db');
   const port = Number(process.env.PORT || process.argv[3] || 3010);
   const host = process.env.HOST || '127.0.0.1';

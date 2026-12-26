@@ -5,8 +5,11 @@
 //      в questions (round_no = 1..6, slot_no = позиция команды);
 //    старт: админ запускает игру, когда пакеты прислали 3…7 команд;
 //    игра: раунд r, слот s → вопрос №r команды с позицией s; отвечают
-//      N−1 команд; ведущий фиксирует вопрос (автопроверка зачётом LQUIZ
-//      + ручные поправки) → score_events по awardQuestion (normal/hardcore);
+//      N−1 команд; у вопроса дедлайн (question_time_ms) — время вышло →
+//      автозакрытие (finalizeQuestion), затем фаза показа ответа (reveal_ms);
+//      ведущий может закрыть вопрос досрочно (finalizeQuestion) и пропустить
+//      показ (advanceAfterReveal force) — processDue() доводит игру по часам;
+//      очки — score_events по awardQuestion (normal/hardcore);
 //      после 6·N вопросов — finished.
 // ===================================================================
 import { randomBytes } from 'node:crypto';
@@ -537,7 +540,9 @@ export function advanceAfterReveal(db, { force = false, now = Date.now() } = {})
  * следующий вопрос. Возвращает актуальную игру.
  */
 export function processDue(db, now = Date.now()) {
-  for (let guard = 0; guard < 10; guard += 1) {
+  // запас итераций: даже после долгого простоя сервера довести всю партию
+  const maxSteps = 2 * ROUNDS * TEAMS_MAX + 4;
+  for (let guard = 0; guard < maxSteps; guard += 1) {
     const game = getGame(db);
     if (game.status !== 'playing') return game;
     if (game.phase === 'question') {

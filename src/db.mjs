@@ -9,18 +9,24 @@ import { fileURLToPath } from 'node:url';
 const SCHEMA_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'schema.sql');
 
 // Колонки, добавленные после первых версий схемы (для уже созданных БД).
-const GAMES_MIGRATIONS = [
-  ['phase', "TEXT NOT NULL DEFAULT 'question'"],
-  ['question_time_ms', 'INTEGER NOT NULL DEFAULT 60000'],
-  ['reveal_ms', 'INTEGER NOT NULL DEFAULT 8000'],
-  ['deadline_at_ms', 'INTEGER'],
-  ['phase_started_at_ms', 'INTEGER'],
+// [таблица, колонка, DDL для ALTER TABLE ADD COLUMN]
+const MIGRATIONS = [
+  ['games', 'phase', "TEXT NOT NULL DEFAULT 'question'"],
+  ['games', 'question_time_ms', 'INTEGER NOT NULL DEFAULT 60000'],
+  ['games', 'reveal_ms', 'INTEGER NOT NULL DEFAULT 8000'],
+  ['games', 'deadline_at_ms', 'INTEGER'],
+  ['games', 'phase_started_at_ms', 'INTEGER'],
+  ['teams', 'token', 'TEXT'],
+  ['teams', 'created_at', 'TEXT'],
+  ['questions', 'submitted_at', 'TEXT'],
+  ['questions', 'finalized_at', 'TEXT'],
 ];
 
 function migrate(db) {
-  const cols = new Set(db.prepare('PRAGMA table_info(games)').all().map((c) => c.name));
-  for (const [name, ddl] of GAMES_MIGRATIONS) {
-    if (!cols.has(name)) db.exec(`ALTER TABLE games ADD COLUMN ${name} ${ddl}`);
+  for (const [table, col, ddl] of MIGRATIONS) {
+    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    if (cols.size === 0) continue; // таблицы ещё нет — её создаст schema.sql
+    if (!cols.has(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
   }
 }
 

@@ -207,14 +207,19 @@
     }
     if (Object.keys(sendOverrides).length) body.overrides = sendOverrides;
     const { data } = await api('/api/admin/finalize', { method: 'POST', body });
-    manualFinalize = false;
-    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    if (!data.ok) {
+      manualFinalize = false;
+      $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`;
+      return;
+    }
     const awardsText = data.awards.length
       ? data.awards.map((a) => `${a.role === 'author' ? 'автору' : 'верной'} +${a.points}`).join(', ')
       : 'очков никому (k=0 или k=answering)';
     $('flash').textContent = `Вопрос закрыт: k=${data.k} из ${data.answering}; ${awardsText}.`;
     overrides = {};
-    poll();
+    // poll() отрисует фазу reveal, пока manualFinalize=true — чтобы не перетёрлось «закрыт автоматически»
+    await poll();
+    manualFinalize = false;
   });
 
   $('next-btn').addEventListener('click', async () => {
@@ -274,6 +279,11 @@
       const warns = (t.warnings || []).length ? t.warnings.map((w) => `⚠️ ${esc(w)}`).join('<br>') : '';
       return `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${warns}</td></tr>`;
     }).join('');
+
+    // лидерборд (рендерим всегда — в т.ч. после финиша и при открытии админки задним числом)
+    $('leaderboard').innerHTML = st.leaderboard
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
+      .join('');
 
     // вопрос
     const q = st.question;
@@ -344,15 +354,11 @@
 
     startPaint();
     paintTimer();
-
-    // лидерборд
-    $('leaderboard').innerHTML = st.leaderboard
-      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
-      .join('');
   }
 
   async function poll() {
-    if (!token) { showTokenBox(''); return; }
+    // без токена: если форма входа уже открыта — не трогаем её (сохраняем текст ошибки)
+    if (!token) { if ($('token-box').hidden) showTokenBox(''); return; }
     try {
       const { status, data } = await api('/api/admin/state');
       if (status === 401) { localStorage.removeItem(LS_TOKEN); token = ''; showTokenBox('Неверный токен админа'); return; }

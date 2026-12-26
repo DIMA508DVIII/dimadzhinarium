@@ -430,12 +430,24 @@
           lockAnswer(false, '');
           if (q.myAnswer && !$('answer-text').value) $('answer-text').value = q.myAnswer;
         }
+        // коррекция дрейфа: если локальный отсчёт сильно разошёлся с сервером — подтянуть
+        if (!isNew && !phaseChanged) {
+          const serverLeft = Math.max(0, Number(g.timeLeftMs) || 0);
+          if (Math.abs(deadlineLocal - Date.now() - serverLeft) > 1500) {
+            deadlineLocal = Date.now() + serverLeft;
+          }
+        }
         startPaint();
         paintTimer();
       } else {
         // фаза показа ответа (reveal)
-        if (phaseChanged || isNew || !revealDeadlineLocal || revealDeadlineLocal <= Date.now() - 30000) {
-          revealDeadlineLocal = Date.now() + Math.max(0, Number(g.revealLeftMs) || 0);
+        const serverRevealLeft = Math.max(0, Number(g.revealLeftMs) || 0);
+        if (
+          phaseChanged ||
+          isNew ||
+          Math.abs(revealDeadlineLocal - Date.now() - serverRevealLeft) > 1500
+        ) {
+          revealDeadlineLocal = Date.now() + serverRevealLeft;
         }
         $('answer-box').hidden = true;
         $('reveal-box').hidden = false;
@@ -450,8 +462,9 @@
             : q.myCorrect
               ? '<span class="verdict-ok">✅ Верно</span>'
               : '<span class="verdict-bad">❌ Неверно</span>';
+        const authorNote = q.myPoints > 0 ? ` · +${q.myPoints} очк.` : '';
         $('reveal-mine').innerHTML = (q.isAuthor
-          ? verdict
+          ? `${verdict}${authorNote}`
           : `<div>Ваш ответ: <b>${esc(q.myAnswer || '—')}</b> · ${verdict} · +${q.myPoints} очк.</div>`) +
           `<div class="muted" style="margin-top:4px">Верно ответили: ${q.k} из ${g.teamCount - 1}</div>`;
         $('next-in').hidden = false;
@@ -475,7 +488,8 @@
   }
 
   async function poll() {
-    if (!token) { showJoin(''); return; }
+    // без токена: если форма входа уже открыта — не трогаем её (сохраняем текст ошибки)
+    if (!token) { if ($('join-card').hidden) showJoin(''); return; }
     try {
       const { status, data } = await api('/api/team/state');
       if (status === 401) {

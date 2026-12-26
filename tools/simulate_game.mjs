@@ -14,7 +14,11 @@
 //       партию в SQLite (schema.sql).
 //
 //  Ответчик: --answerer synthetic (по вероятности p) | llm (4 варианта,
-//  qwen38-2b на llama.cpp; --base-url, --model, --facts).
+//  qwen38-2b на llama.cpp; --base-url, --model, --facts) | llm-free
+//  (свободный ответ без вариантов, проверка зачётом isAcceptedAnswer).
+//
+//  --db <файл> — отдельная БД для прогона: таблицы teams/games этого файла
+//  перезаписываются (не указывать на рабочую БД сервера).
 //
 //  Пример:
 //    node tools/simulate_game.mjs --answerer synthetic --p 0.5
@@ -24,11 +28,11 @@
 // ===================================================================
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { validateQuestion } from '../src/validate_questions.mjs';
 import { normalizeAnswer } from '../src/answer_clean.mjs';
-import { simulateGame, mulberry32, shuffleWith, normText } from '../src/sim.mjs';
+import { simulateGame, mulberry32, shuffleWith } from '../src/sim.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..', '..');
@@ -419,6 +423,6 @@ function report(sim, teams, { ask, ms } = {}) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await main();
 }
