@@ -4,8 +4,12 @@
 //  (BINGO_TG): 6 команд × 6 вопросов (JSON-пакеты через HTTP-API),
 //  старт админом, 36 вопросов с ответами по зачёту LQUIZ и шаблоном
 //  k = 1..4, финал и сверка лидерборда.
-//  Запуск: node tools/smoke_server.mjs [--packages BINGO_TG] [--seed 7]
+//  Нужен банк вопросов LQUIZ (в репозиторий игры не входит): --bank <файл>,
+//  по умолчанию ../improved/hermes_chgk.db (если проект лежит внутри LQUIZ).
+//
+//  Запуск: node tools/smoke_server.mjs [--packages BINGO_TG] [--seed 7] [--bank <файл>]
 // ===================================================================
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,13 +19,18 @@ import { mulberry32, shuffleWith } from '../src/sim.mjs';
 import { isAcceptedAnswer } from '../src/answer_clean.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const BANK = join(__dirname, '..', '..', 'improved', 'hermes_chgk.db');
 const TEAMS = 6;
 const ROUNDS = 6;
 const ADMIN_TOKEN = 'smoke-admin';
 
-function loadPackages(packageId, seed) {
-  const db = new DatabaseSync(BANK);
+function loadPackages(bankPath, packageId, seed) {
+  if (!existsSync(bankPath)) {
+    throw new Error(
+      `банк вопросов не найден: ${bankPath}\n` +
+        'Укажите файл банка LQUIZ (SQLite с представлением v_bank_playable): --bank <путь>'
+    );
+  }
+  const db = new DatabaseSync(bankPath);
   const rows = db
     .prepare(
       `SELECT question_text, answer, accepted_answers, rejected_answers, comment, needs_media
@@ -63,8 +72,9 @@ const getArg = (name, def) => {
 };
 const packageId = getArg('packages', 'BINGO_TG');
 const seed = Number(getArg('seed', 7));
+const BANK = getArg('bank', join(__dirname, '..', '..', 'improved', 'hermes_chgk.db'));
 
-const packages = loadPackages(packageId, seed);
+const packages = loadPackages(BANK, packageId, seed);
 const app = createApp({ dbPath: ':memory:', adminToken: ADMIN_TOKEN });
 await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${app.server.address().port}`;

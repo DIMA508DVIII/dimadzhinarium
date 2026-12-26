@@ -1,17 +1,18 @@
 # Димаджинариум
 
-Новый игровой проект поверх стека LQUIZ: **от 3 до 7 команд, каждая до игры присылает по 6 вопросов**,
+Онлайн-игра в духе ЧГК: **от 3 до 7 команд, каждая до игры присылает по 6 вопросов**,
 ведущий зачитывает по вопросу от каждой команды (6 раундов, в раунде — вопрос №r от i-й команды на
 i-м слоте), на вопрос отвечают `N−1` команд. Очки: при `k` верных из `N−1` (1 ≤ k ≤ N−2) каждая
 верная команда получает `(N−1) − k`, автор — `k`; при `k = 0` и `k = N−1` очков не получает никто.
-Игра — онлайн через веб-клиент; бот — офлайн-валидатор вопросов (и может быть добавлен в игру
-ботовой командой).
+Есть режим «хардкор» (автор получает столько же, сколько верная команда). Игра — онлайн через
+веб-клиент: страница команды (JSON-пакет или DOCX) и админка ведущего.
 
 Полные правила и требования к вопросам — [`RULES.md`](RULES.md).
 
-## Статус: каркас + сервер (M0–M3)
+## Статус: играбельная версия
 
-Ветка `dimadzhinarium`. Что уже есть и проверено:
+Сервер без внешних зависимостей (`node:http` + `node:sqlite`), клиент и админка — встроенные HTML.
+Что уже есть и проверено:
 
 | Файл | Что это |
 |---|---|
@@ -20,22 +21,23 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
-| `src/docx_parse.mjs` | разбор DOCX (копия `improved/dist/docx_parse.js`, без зависимостей) |
+| `src/docx_parse.mjs` | разбор DOCX (порт из движка LQUIZ, без зависимостей) |
 | `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
 | `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), `teamState`/`adminState`, лидерборд |
 | `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/api/*` |
 | `src/client.html`, `src/admin.html` | страницы команды и ведущего |
-| `tools/simulate_game.mjs` | тест-прогон ботами по банку LQUIZ |
-| `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6) |
+| `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
+| `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
 | `test/*.test.mjs` | 52 теста `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер, HTTP-сервер, HTML-скрипты, миграция БД) |
 
+Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
+
 ```bash
-cd dimadzhinarium
 npm test                   # node --test test/*.test.mjs — 52 теста
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
-npm run smoke:server       # смоук на BINGO_TG × 6 команд через HTTP
+npm run smoke:server       # смоук на BINGO_TG × 6 команд через HTTP (нужен --bank)
 ```
 
 ## Решения по открытым вопросам (согласовано)
@@ -102,7 +104,12 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 
 ## Тест-прогон ботами (`tools/simulate_game.mjs`)
 
-6 ботов, каждый берёт 6 вопросов из своей колоды банка LQUIZ (по умолчанию
+Инструмент работает с **банком вопросов LQUIZ** — это отдельный SQLite-файл (представление
+`v_bank_playable`), в репозиторий игры он не входит; путь задаётся `--bank <файл>`
+(по умолчанию ищется `../improved/hermes_chgk.db`, если проект лежит внутри LQUIZ).
+Без банка работают `npm test`, `npm run validate` и `npm run server`.
+
+6 ботов, каждый берёт 6 вопросов из своей колоды банка (по умолчанию
 `BALKAN_2, BELARUS_MIRROR, BINGO_TG, KRUG_SET, MC_SET, MOROSHKA`;
 `--packages` задаёт список), играют 6 раундов по правилу «в раунде r слот i — вопрос №r
 команды i»; на вопрос отвечают остальные 5 ботов; очки — `normal` и `hardcore` сразу,
@@ -110,7 +117,7 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 не прошедшие `validateQuestion`, в тест не попадают.
 
 ```bash
-npm run sim                               # синтетические ответчики (p=0.5), мгновенно
+npm run sim                               # синтетические ответчики (p=0.5), мгновенно (нужен --bank)
 node tools/simulate_game.mjs --answerer llm --model qwen38-2b \
   --base-url http://127.0.0.1:18082/v1    # LLM выбирает вариант из 4 (верный + 3 дистрактора)
 node tools/simulate_game.mjs --answerer llm-free --model qwen38-2b \
@@ -139,11 +146,10 @@ node tools/simulate_game.mjs \
 Прогон BINGO_TG ×6 (выбор из 4 вариантов, qwen38-2b CPU, 180 вызовов, 47.4 с):
 k `[0:6, 1:0, 2:4, 3:5, 4:10, 5:11]`; лидер — Cool Bingo #3 (31 normal / 24 hardcore); SQLite-сверка ✅.
 
-## План и переиспользование LQUIZ
+## Связь с LQUIZ
 
-- План: [`../.hermes/plans/2026-12-26_115600-dimadzhinarium.md`](../.hermes/plans/2026-12-26_115600-dimadzhinarium.md)
-  (этапы M0→M5: импорт пакетов, движок раунда, подсчёт, бот/RAG, приёмка).
-- Движок: `../improved/` (Fastify + better-sqlite3 + длинный опрос + комнаты + админка) —
-  на его основе планируется онлайн-цикл «Димаджинариума».
-- Бот и RAG: `../improved/scripts/bot.mjs` + `../src/` (`rag.db` 1534 факта, qwen3-embedding) —
-  офлайн-оценка сложности/формата присланных вопросов и дублей.
+Проект вырос из LQUIZ (движок квиза, Android-приложения, бот/RAG), но здесь —
+самостоятельная игра без внешних зависимостей: зачёт и правила те же, код свой.
+От LQUIZ напрямую нужен только банк вопросов для тест-прогонов и смоука
+(`tools/simulate_game.mjs`, `tools/smoke_server.mjs`): SQLite-файл с `v_bank_playable`,
+путь — `--bank <файл>`.

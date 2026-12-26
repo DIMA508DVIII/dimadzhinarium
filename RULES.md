@@ -81,7 +81,7 @@
 
 ## Требования к вопросам
 
-**Зачёт — как в LQUIZ** (`src/answer_clean.mjs`, порт `improved/src/answer_clean.ts`):
+**Зачёт — как в LQUIZ** (`src/answer_clean.mjs`, порт зачёта из движка LQUIZ):
 
 - `answer` — основной ответ (точная форма). Хвост «Зачёт: …» в `answer` допустим и разбирается
   так же, как в LQUIZ.

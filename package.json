@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Димаджинариум — онлайн-игра (3…7 команд × 6 вопросов) поверх стека LQUIZ",
+  "description": "Димаджинариум — онлайн-игра в духе ЧГК: 3…7 команд присылают по 6 вопросов, 6 раундов, таймер, зачёт как в LQUIZ",
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "validate": "node src/validate_questions.mjs data/questions.sample.json",

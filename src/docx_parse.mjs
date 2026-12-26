@@ -1,6 +1,6 @@
 // ===================================================================
 //  docx_parse.mjs — разбор DOCX-пакета ЧГК в вопросы.
-//  Копия improved/dist/docx_parse.js (скомпилированный improved/src/docx_parse.ts);
+//  Копия docx_parse из движка LQUIZ (improved/dist/docx_parse.js);
 //  при правках LQUIZ-версии — перекопировать. Без внешних зависимостей:
 //  ZIP через node:zlib, XML — лёгким токенайзером.
 //  Использование: parseDocx(buffer, { embedImages: false }) →

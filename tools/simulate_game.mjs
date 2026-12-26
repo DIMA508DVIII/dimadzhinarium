@@ -4,8 +4,10 @@
 //  каждый берёт 6 вопросов из своей колоды банка LQUIZ (Морошка, Круг…).
 //
 //  Что делает:
-//    1) берёт из improved/hermes_chgk.db по 6 пригодных вопросов на
-//       колоду (v_bank_playable, детерминированный шаффл по seed);
+//    1) берёт из банка вопросов LQUIZ (SQLite с v_bank_playable; путь —
+//       --bank <файл>, по умолчанию ../improved/hermes_chgk.db рядом с
+//       проектом, т.е. при работе внутри репозитория LQUIZ) по 6 пригодных
+//       вопросов на колоду (детерминированный шаффл по seed);
 //    2) играет 6 раундов: в раунде r слот i — вопрос №r команды i;
 //       на вопрос отвечают остальные N−1 ботов;
 //    3) считает очки по правилам (normal и hardcore, src/scoring.mjs),
@@ -26,7 +28,7 @@
 //      --base-url http://127.0.0.1:18082/v1 --facts /путь/facts.json
 //    node tools/simulate_game.mjs --packages MOROSHKA,KRUG_SET,BINGO_TG,BALKAN_2,MC_SET,SBR_4
 // ===================================================================
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -35,8 +37,9 @@ import { normalizeAnswer } from '../src/answer_clean.mjs';
 import { simulateGame, mulberry32, shuffleWith } from '../src/sim.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(__dirname, '..', '..');
-const BANK = join(ROOT, 'improved', 'hermes_chgk.db');
+// банк вопросов LQUIZ (в этот репозиторий не входит): --bank <файл>;
+// по умолчанию — ../improved/hermes_chgk.db (если проект лежит внутри LQUIZ)
+const BANK = join(__dirname, '..', '..', 'improved', 'hermes_chgk.db');
 const SCHEMA = join(__dirname, '..', 'schema.sql');
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
@@ -324,6 +327,12 @@ async function main() {
   const answerer = String(args.answerer || 'synthetic');
   const p = Number(args.p ?? 0.5);
   const bank = args.bank || BANK;
+  if (!existsSync(bank)) {
+    throw new Error(
+      `банк вопросов не найден: ${bank}\n` +
+        'Укажите файл банка LQUIZ (SQLite с представлением v_bank_playable): --bank <путь>'
+    );
+  }
 
   const teams = loadTeamQuestions(bank, packages, seed, rounds);
   console.log('=== Димаджинариум: тест ботами ===');
