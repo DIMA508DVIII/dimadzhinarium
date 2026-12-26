@@ -63,8 +63,20 @@ k=0 на всех 36 (0 очков всем); с фактами — k0:32, k5:4;
 k=0 на всех 36; с фактами — k0:32, k5:4. Вывод: без вариантов малые модели (2B–9B) вопросы ЧГК
 не тянут — выбор из 4 вариантов даёт им основную опору.
 
+Одну и ту же колоду можно указать несколько раз — N команд делят её вопросы без пересечений
+(имена «… #1», «… #2», …):
+
+```bash
+node tools/simulate_game.mjs \
+  --packages BINGO_TG,BINGO_TG,BINGO_TG,BINGO_TG,BINGO_TG,BINGO_TG \
+  --answerer llm --model qwen38-2b --base-url http://127.0.0.1:18082/v1
+```
+
 `--db <файл>` пишет партию в SQLite по `schema.sql` (games/teams/questions/submissions/score_events)
 и сверяет `v_team_totals` с расчётом в памяти.
+
+Прогон BINGO_TG ×6 (выбор из 4 вариантов, qwen38-2b CPU, 180 вызовов, 47.4 с):
+k `[0:6, 1:0, 2:4, 3:5, 4:10, 5:11]`; лидер — Cool Bingo #3 (31 normal / 24 hardcore); SQLite-сверка ✅.
 
 ## План и переиспользование LQUIZ
 

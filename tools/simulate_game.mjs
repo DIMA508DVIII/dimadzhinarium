@@ -73,39 +73,55 @@ function loadTeamQuestions(bankPath, packages, seed, rounds) {
   const titles = new Map(
     db.prepare('SELECT package_id, title FROM packages').all().map((r) => [r.package_id, r.title])
   );
+  const counts = new Map();
+  for (const pkg of packages) counts.set(pkg, (counts.get(pkg) || 0) + 1);
+  const validByPkg = new Map();
+  const used = new Map();
   const teams = [];
   for (const pkg of packages) {
-    const rows = db
-      .prepare(
-        `SELECT question_text, answer, accepted_answers, rejected_answers, comment, needs_media
-         FROM v_bank_playable WHERE package_id = ? ORDER BY question_key`
-      )
-      .all(pkg);
-    const shuffled = shuffleWith(mulberry32(seed), rows);
-    const picked = [];
-    for (const row of shuffled) {
-      if (picked.length >= rounds) break;
-      if (Number(row.needs_media) === 1) continue; // без картинки не ответить
-      const answer = String(row.answer ?? '').trim();
-      if (answer.length < 2 || answer.length > 80) continue;
-      const text = String(row.question_text ?? '').trim();
-      // медиа-вопросы (ссылки/картинки/раздатка в тексте) в текстовый тест не берём
-      if (/https?:\/\/|\.(?:jpe?g|png|webp|gif)\b/i.test(text)) continue;
-      if (text.length < 15 || text.length > 800) continue;
-      const q = {
-        text: String(row.question_text ?? '').trim(),
-        answer,
-        accepted_answers: row.accepted_answers ?? null,
-        rejected_answers: row.rejected_answers ?? null,
-        commentary: row.comment ?? null,
-      };
-      if (validateQuestion(q).length > 0) continue;
-      picked.push(q);
+    if (!validByPkg.has(pkg)) {
+      const rows = db
+        .prepare(
+          `SELECT question_text, answer, accepted_answers, rejected_answers, comment, needs_media
+           FROM v_bank_playable WHERE package_id = ? ORDER BY question_key`
+        )
+        .all(pkg);
+      const shuffled = shuffleWith(mulberry32(seed), rows);
+      const valid = [];
+      for (const row of shuffled) {
+        if (Number(row.needs_media) === 1) continue; // без картинки не ответить
+        const answer = String(row.answer ?? '').trim();
+        if (answer.length < 2 || answer.length > 80) continue;
+        const text = String(row.question_text ?? '').trim();
+        // медиа-вопросы (ссылки/картинки/раздатка в тексте) в текстовый тест не берём
+        if (/https?:\/\/|\.(?:jpe?g|png|webp|gif)\b/i.test(text)) continue;
+        if (text.length < 15 || text.length > 800) continue;
+        const q = {
+          text: String(row.question_text ?? '').trim(),
+          answer,
+          accepted_answers: row.accepted_answers ?? null,
+          rejected_answers: row.rejected_answers ?? null,
+          commentary: row.comment ?? null,
+        };
+        if (validateQuestion(q).length > 0) continue;
+        valid.push(q);
+      }
+      validByPkg.set(pkg, valid);
+      used.set(pkg, 0);
     }
+    const valid = validByPkg.get(pkg);
+    const start = used.get(pkg);
+    const picked = valid.slice(start, start + rounds);
     if (picked.length < rounds) {
-      throw new Error(`в колоде ${pkg} только ${picked.length} пригодных вопросов (нужно ${rounds})`);
+      throw new Error(
+        `в колоде ${pkg} не хватает пригодных вопросов: нужно ${rounds}, осталось ${picked.length}`
+      );
     }
-    teams.push({ team: titles.get(pkg) || pkg, packageId: pkg, questions: picked });
+    used.set(pkg, start + rounds);
+    const title = titles.get(pkg) || pkg;
+    const repeat = counts.get(pkg) > 1;
+    const teamName = repeat ? `${title} #${used.get(pkg) / rounds}` : title;
+    teams.push({ team: teamName, packageId: pkg, questions: picked });
   }
   db.close();
   return teams;
