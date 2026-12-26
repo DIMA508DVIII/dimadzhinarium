@@ -7,6 +7,8 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "validate": "node src/validate_questions.mjs data/questions.sample.json",
-    "sim": "node tools/simulate_game.mjs"
+    "sim": "node tools/simulate_game.mjs",
+    "server": "node src/server.mjs",
+    "smoke:server": "node tools/smoke_server.mjs"
   }
 }

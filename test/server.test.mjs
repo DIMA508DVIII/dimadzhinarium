@@ -1,0 +1,287 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
+import { createApp } from '../src/server.mjs';
+
+// ---- минимальный ZIP/DOCX-писатель (как в improved/scripts/test_docx_parse.mjs) ----
+function buildZip(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const raw = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const comp = deflateRawSync(raw);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(comp.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, comp);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(comp.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + comp.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(Object.keys(files).length, 8);
+  eocd.writeUInt16LE(Object.keys(files).length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+const xmlEsc = (s) =>
+  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function para(text) {
+  const runs = [];
+  String(text)
+    .split('\n')
+    .forEach((line, i) => {
+      if (i > 0) runs.push('<w:br/>');
+      runs.push(`<w:t xml:space="preserve">${xmlEsc(line)}</w:t>`);
+    });
+  return `<w:p><w:r>${runs.join('')}</w:r></w:p>`;
+}
+
+function buildDocx(questions) {
+  const paragraphs = [];
+  questions.forEach((q, i) => {
+    paragraphs.push(para(`Вопрос ${i + 1}. ${q.text}`));
+    paragraphs.push(para(`Ответ: ${q.answer}`));
+    if (q.commentary) paragraphs.push(para(`Комментарий: ${q.commentary}`));
+  });
+  return buildZip({
+    '[Content_Types].xml': '<?xml version="1.0"?><Types/>',
+    'word/document.xml':
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      `<w:body>${paragraphs.join('')}</w:body></w:document>`,
+  });
+}
+
+function makeQuestions(teamName) {
+  return Array.from({ length: 6 }, (_, i) => ({
+    text: `Вопрос ${i + 1} команды «${teamName}»: что загадано в этой загадке?`,
+    answer: `Ответ-${teamName}-${i + 1}`,
+  }));
+}
+
+async function startTestApp() {
+  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token' });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  return { ...app, base, close: () => app.server.close() };
+}
+
+async function call(base, path, { method = 'GET', body, headers = {} } = {}) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { status: res.status, data };
+}
+
+test('HTTP: лобби 3 команд (JSON + DOCX), старт админом, 18 вопросов, финиш', async () => {
+  const app = await startTestApp();
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    // без токена админа — 401
+    assert.equal((await call(app.base, '/api/admin/state')).status, 401);
+
+    // вход 3 команд
+    const joined = [];
+    for (const name of ['Альфа', 'Бета', 'Гамма']) {
+      const r = await call(app.base, '/api/join', { method: 'POST', body: { name } });
+      assert.equal(r.status, 200);
+      assert.equal(r.data.ok, true);
+      joined.push(r.data);
+    }
+    // дубль имени — 409
+    assert.equal((await call(app.base, '/api/join', { method: 'POST', body: { name: 'альфа' } })).status, 409);
+
+    // пакеты: Альфа — JSON, Бета — JSON, Гамма — DOCX
+    const pkgA = { team: 'Альфа', questions: makeQuestions('Альфа') };
+    let r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[0].token },
+      body: { format: 'json', json: JSON.stringify(pkgA) },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.questionsCount, 6);
+
+    r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[1].token },
+      body: { format: 'json', json: JSON.stringify(makeQuestions('Бета')) },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // DOCX для Гаммы: 6 вопросов, у первого — «Зачёт:»
+    const gammaQuestions = makeQuestions('Гамма');
+    gammaQuestions[0] = {
+      text: 'Кто написал роман в стихах «Евгений Онегин»?',
+      answer: 'Пушкин\n\nЗачёт: Александр Сергеевич Пушкин',
+    };
+    r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[2].token },
+      body: { format: 'docx', filename: 'gamma.docx', base64: buildDocx(gammaQuestions).toString('base64') },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.questionsCount, 6);
+    assert.equal(r.data.format, 'docx');
+
+    // плохой пакет не принимается
+    r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[0].token },
+      body: { format: 'json', json: JSON.stringify({ questions: makeQuestions('Альфа').slice(0, 5) }) },
+    });
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /ровно 6 вопросов/);
+
+    // админ видит: 3 команды, все прислали → canStart
+    r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.canStart, true);
+    assert.equal(r.data.teams.length, 3);
+    assert.equal(r.data.game.status, 'questions');
+
+    // старт игры
+    r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.game.status, 'playing');
+
+    // после старта пакеты не принимаются, вход закрыт
+    assert.equal(
+      (await call(app.base, '/api/join', { method: 'POST', body: { name: 'Дельта' } })).status,
+      409
+    );
+
+    // 18 вопросов (3 команды × 6): k-шаблон 0,1,2 по кругу
+    const expected = Object.fromEntries(joined.map((j) => [j.team.id, 0]));
+    let finishedSeen = false;
+    for (let n = 0; n < 18; n += 1) {
+      r = await call(app.base, '/api/admin/state', { headers: admin });
+      assert.equal(r.data.game.status, 'playing');
+      const q = r.data.question;
+      assert.ok(q, `нет вопроса на шаге ${n}`);
+      assert.equal(q.number, n + 1);
+      const answering = joined.filter((j) => j.team.name !== q.authorName);
+      const k = n % 3; // 0 → никому, 1 → 1/1, 2 → answering → никому
+      for (let i = 0; i < answering.length; i += 1) {
+        const text = i < k ? q.answer : 'Неверный ответ';
+        // для вопроса Гаммы №1 проверяем зачёт по ФИО: вместо основного ответа шлём зачёт
+        const answerText =
+          q.authorName === 'Гамма' && q.round === 1 && i < k
+            ? 'александр сергеевич пушкин'
+            : text;
+        const ans = await call(app.base, '/api/team/answer', {
+          method: 'POST',
+          headers: { 'x-team-token': answering[i].token },
+          body: { answer: answerText },
+        });
+        assert.equal(ans.status, 200, JSON.stringify(ans.data));
+      }
+      // команда-автор не может отвечать на свой вопрос
+      const authorJoin = joined.find((j) => j.team.name === q.authorName);
+      const bad = await call(app.base, '/api/team/answer', {
+        method: 'POST',
+        headers: { 'x-team-token': authorJoin.token },
+        body: { answer: 'что-то' },
+      });
+      assert.equal(bad.status, 409);
+
+      const fin = await call(app.base, '/api/admin/finalize', { method: 'POST', headers: admin, body: {} });
+      assert.equal(fin.status, 200, JSON.stringify(fin.data));
+      assert.equal(fin.data.k, k);
+      const playerPoints = k === 1 ? 1 : 0; // answering=2: 1 верный → игроку 1, автору 1
+      const authorPoints = k === 1 ? 1 : 0;
+      for (const a of fin.data.awards) {
+        if (a.role === 'player') {
+          assert.equal(a.points, playerPoints);
+          expected[a.teamId] += a.points;
+        } else {
+          assert.equal(a.points, authorPoints);
+          expected[a.teamId] += a.points;
+        }
+      }
+      if (fin.data.finished) finishedSeen = true;
+    }
+    assert.equal(finishedSeen, true);
+
+    // финал: состояние админа и команды, лидерборд
+    r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.game.status, 'finished');
+    for (const row of r.data.leaderboard) {
+      assert.equal(row.points, expected[row.teamId], `очки ${row.name}`);
+    }
+    const teamState = await call(app.base, '/api/team/state', {
+      headers: { 'x-team-token': joined[0].token },
+    });
+    assert.equal(teamState.data.game.status, 'finished');
+
+    // публичный лидерборд
+    const pub = await call(app.base, '/api/public/state');
+    assert.equal(pub.data.status, 'finished');
+    assert.equal(pub.data.leaderboard.length, 3);
+
+    // страницы отдаются
+    const page = await fetch(app.base + '/');
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Димаджинариум/);
+  } finally {
+    app.close();
+  }
+});
+
+test('HTTP: старт раньше времени и неверный токен команды', async () => {
+  const app = await startTestApp();
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    for (const name of ['Альфа', 'Бета']) {
+      await call(app.base, '/api/join', { method: 'POST', body: { name } });
+    }
+    let r = await call(app.base, '/api/admin/state', { headers: admin });
+    assert.equal(r.data.canStart, false);
+    assert.match(r.data.startHint, /минимум 3/);
+    r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /минимум 3/);
+
+    // без токена команды / с чужим токеном — 401
+    assert.equal((await call(app.base, '/api/team/state')).status, 401);
+    assert.equal(
+      (await call(app.base, '/api/team/state', { headers: { 'x-team-token': 'no-such-token' } })).status,
+      401
+    );
+    // неверный токен админа
+    assert.equal(
+      (await call(app.base, '/api/admin/state', { headers: { 'x-admin-token': 'wrong' } })).status,
+      401
+    );
+  } finally {
+    app.close();
+  }
+});

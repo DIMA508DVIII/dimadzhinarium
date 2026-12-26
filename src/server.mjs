@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+// ===================================================================
+//  server.mjs — HTTP-сервер «Димаджинариума» (без внешних зависимостей:
+//  node:http + node:sqlite).
+//
+//  Страницы:
+//    GET /            — страница команды (вход, пакет JSON/DOCX, ответы)
+//    GET /admin       — админка ведущего (старт игры, фиксация вопросов)
+//  API:
+//    POST /api/join                     { name } → { team, token }
+//    GET  /api/team/state               (X-Team-Token)
+//    POST /api/team/package             (X-Team-Token) { format:'json', json } | { format:'docx', base64, filename }
+//    POST /api/team/answer              (X-Team-Token) { answer }
+//    GET  /api/admin/state              (X-Admin-Token / ?token=)
+//    POST /api/admin/start              (admin) { mode? } — когда все прислали пакеты
+//    POST /api/admin/finalize           (admin) { overrides?: { teamId: bool } }
+//    POST /api/admin/settings           (admin) { scoringMode } — до старта
+//    GET  /api/public/state             — статус + лидерборд
+//
+//  Запуск: node src/server.mjs [dbPath] [port]
+//  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB
+// ===================================================================
+import { createServer as createHttpServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  openDb,
+  ensureGame,
+  GameError,
+  getGame,
+  joinTeam,
+  submitPackage,
+  startGame,
+  setScoringMode,
+  submitAnswer,
+  finalizeQuestion,
+  teamState,
+  adminState,
+  leaderboard,
+} from './game.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const MAX_BODY = 8 * 1024 * 1024; // 8 МБ (DOCX в base64)
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new GameError('слишком большой запрос (лимит 8 МБ)', { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const raw = await readBody(req);
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new GameError('тело запроса — не JSON');
+  }
+}
+
+/**
+ * Создать приложение: { server, db, adminToken }.
+ * @param {{dbPath?:string, adminToken?:string|string[], serveStatic?:boolean}} opts
+ */
+export function createApp({
+  dbPath = ':memory:',
+  adminToken = randomBytes(9).toString('hex'),
+  serveStatic = true,
+} = {}) {
+  const db = openDb(dbPath);
+  ensureGame(db);
+  const pages = {};
+  if (serveStatic) {
+    pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
+    pages.admin = readFileSync(join(__dirname, 'admin.html'), 'utf8');
+  }
+  const adminTokens = new Set(Array.isArray(adminToken) ? adminToken : [adminToken]);
+
+  function requireAdmin(req, url) {
+    const header = req.headers['x-admin-token'];
+    const token = (typeof header === 'string' && header) || url.searchParams.get('token') || '';
+    if (!adminTokens.has(token)) throw new GameError('нужен токен админа', { status: 401 });
+  }
+
+  function teamToken(req, url) {
+    const header = req.headers['x-team-token'];
+    return (typeof header === 'string' && header) || url.searchParams.get('token') || '';
+  }
+
+  function sendPage(res, html) {
+    if (!html) throw new GameError('страница недоступна', { status: 404 });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html);
+  }
+
+  const server = createHttpServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const path = url.pathname;
+      const method = req.method || 'GET';
+
+      if (method === 'GET' && (path === '/' || path === '/index.html')) {
+        sendPage(res, pages.client);
+        return;
+      }
+      if (method === 'GET' && (path === '/admin' || path === '/admin.html')) {
+        sendPage(res, pages.admin);
+        return;
+      }
+      if (method === 'GET' && path === '/favicon.ico') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (method === 'GET' && path === '/api/health') {
+        sendJson(res, 200, { ok: true, status: getGame(db).status });
+        return;
+      }
+
+      // ---- команда ----
+      if (method === 'POST' && path === '/api/join') {
+        const body = await readJson(req);
+        const { team, token } = joinTeam(db, body.name);
+        sendJson(res, 200, {
+          ok: true,
+          team: { id: team.id, name: team.name, position: team.position },
+          token,
+        });
+        return;
+      }
+      if (method === 'GET' && path === '/api/team/state') {
+        sendJson(res, 200, { ok: true, ...teamState(db, teamToken(req, url)) });
+        return;
+      }
+      if (method === 'POST' && path === '/api/team/package') {
+        const body = await readJson(req);
+        const result = submitPackage(db, teamToken(req, url), body);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+      if (method === 'POST' && path === '/api/team/answer') {
+        const body = await readJson(req);
+        const result = submitAnswer(db, teamToken(req, url), body.answer);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      // ---- админ ----
+      if (method === 'GET' && path === '/api/admin/state') {
+        requireAdmin(req, url);
+        sendJson(res, 200, { ok: true, ...adminState(db) });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/start') {
+        requireAdmin(req, url);
+        const body = await readJson(req);
+        const game = startGame(db, { mode: body.mode });
+        sendJson(res, 200, {
+          ok: true,
+          game: {
+            status: game.status,
+            teamCount: game.team_count,
+            scoringMode: game.scoring_mode,
+            currentRound: game.current_round,
+            currentSlot: game.current_slot,
+          },
+        });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/finalize') {
+        requireAdmin(req, url);
+        const body = await readJson(req);
+        const result = finalizeQuestion(db, { overrides: body.overrides });
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+      if (method === 'POST' && path === '/api/admin/settings') {
+        requireAdmin(req, url);
+        const body = await readJson(req);
+        const game = setScoringMode(db, body.scoringMode ?? body.mode);
+        sendJson(res, 200, { ok: true, scoringMode: game.scoring_mode });
+        return;
+      }
+      if (method === 'GET' && path === '/api/public/state') {
+        sendJson(res, 200, {
+          ok: true,
+          status: getGame(db).status,
+          leaderboard: leaderboard(db),
+        });
+        return;
+      }
+
+      throw new GameError('не найдено', { status: 404 });
+    } catch (error) {
+      if (error instanceof GameError) {
+        sendJson(res, error.status ?? 400, {
+          ok: false,
+          error: error.message,
+          details: error.details ?? undefined,
+        });
+        return;
+      }
+      console.error('server error:', error);
+      sendJson(res, 500, { ok: false, error: 'внутренняя ошибка сервера' });
+    }
+  });
+
+  return { server, db, adminToken };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const dbPath = process.env.DIM_DB || process.argv[2] || join(process.cwd(), 'dimadzhinarium.db');
+  const port = Number(process.env.PORT || process.argv[3] || 3010);
+  const host = process.env.HOST || '127.0.0.1';
+  const envToken = process.env.ADMIN_TOKEN;
+  const adminToken = envToken || randomBytes(6).toString('hex');
+  const { server } = createApp({ dbPath, adminToken });
+  server.listen(port, host, () => {
+    console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
+    console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
+    console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'}`);
+    console.log(`БД: ${dbPath}`);
+  });
+}

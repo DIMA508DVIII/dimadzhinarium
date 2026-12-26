@@ -9,25 +9,33 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 
 Полные правила и требования к вопросам — [`RULES.md`](RULES.md).
 
-## Статус: заготовка M0 (каркас)
+## Статус: каркас + сервер (M0–M3)
 
-Ветка `dimadzhinarium`, отдельный каталог — движок и бот пока не подключены.
-Что уже есть и проверено:
+Ветка `dimadzhinarium`. Что уже есть и проверено:
 
 | Файл | Что это |
 |---|---|
 | `RULES.md` | правила: ход игры, таблица очков, требования к вопросам, зачёт LQUIZ |
-| `src/scoring.mjs` | `scoreQuestion(k, answering, mode)`, `scoreQuestionForTeams(k, teams, mode)`, `awardQuestion`, `answeringFor` (3…7 команд; режимы `normal` / `hardcore`) |
+| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode), `packages`, `questions` (accepted/rejected, finalized_at), `submissions`, `score_events`, `v_team_totals` |
+| `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
-| `schema.sql` | SQLite: `teams` (+position, is_bot), `games` (team_count 3..7), `questions` (accepted/rejected), `submissions`, `score_events`, `v_team_totals` |
+| `src/docx_parse.mjs` | разбор DOCX (копия `improved/dist/docx_parse.js`, без зависимостей) |
+| `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
+| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), старт (`startGame`), ответы, `finalizeQuestion`, `teamState`/`adminState`, лидерборд |
+| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/api/*` |
+| `src/client.html`, `src/admin.html` | страницы команды и ведущего |
+| `tools/simulate_game.mjs` | тест-прогон ботами по банку LQUIZ |
+| `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 35 тестов `node:test` |
+| `test/*.test.mjs` | 44 теста `node:test` (scoring, answer_clean, валидатор, симуляция, game core, HTTP-сервер) |
 
 ```bash
 cd dimadzhinarium
-npm test                   # node --test test/*.test.mjs — 35 тестов
+npm test                   # node --test test/*.test.mjs — 44 теста
 npm run validate           # валидатор на data/questions.sample.json → ✅
+npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
+npm run smoke:server       # смоук на BINGO_TG × 6 команд через HTTP
 ```
 
 ## Решения по открытым вопросам (согласовано)
@@ -38,6 +46,40 @@ npm run validate           # валидатор на data/questions.sample.json 
 4. **Порядок вопросов** — в раунде r слот i = вопрос №r команды с позицией i (1-й от первой, 2-й от второй…).
 5. **Режим «хардкор»** — дополнительно к обычному: автор получает столько же, сколько верная команда
    (`answering − k`); `k = 0` и `k = answering` — никому. Выбирается на игру (`games.scoring_mode`).
+
+## Сервер: лобби, пакеты, игра (`src/server.mjs`)
+
+Без внешних зависимостей: `node:http` + `node:sqlite`.
+
+```bash
+npm run server                       # node src/server.mjs [dbPath] [port]; по умолчанию ./dimadzhinarium.db и :3010
+ADMIN_TOKEN=... PORT=3010 node src/server.mjs
+```
+
+- **Команда**: открывает `http://<host>:<port>/` → вводит название → вставляет JSON пакета в поле или
+  импортирует `.docx` (разбор как в LQUIZ: `Вопрос N.` / `Ответ:` / `Зачёт:` / `Комментарий:`).
+  Пакет проверяется валидатором (ровно 6 вопросов, требования [`RULES.md`](RULES.md)); ошибки
+  показываются списком, пакет можно переотправить до старта.
+- **Админ**: `http://<host>:<port>/admin?token=<ADMIN_TOKEN>` — видит команды, статус пакетов
+  (6/6) и предупреждения; кнопка **«Стартовать игру»** доступна, когда пакеты прислали 3…7 команд.
+  Дальше: текущий вопрос (раунд r, слот s, №n из 6·N), ответы команд, авто-проверка зачётом
+  LQUIZ + чекбоксы поправок, **«Зафиксировать вопрос»** → начисления (normal/hardcore) → следующий
+  вопрос; после 6·N вопросов — `finished` и финальный лидерборд.
+- **JSON-пакет**: `{ "team": "…", "questions": [ { "text", "answer", "accepted_answers", "rejected_answers", "commentary" } ] }`
+  (или просто массив вопросов). Хвост «Зачёт: …» в `answer` разбирается как в LQUIZ и сохраняется
+  в `accepted_answers`.
+- **API** (JSON): `POST /api/join`, `GET /api/team/state`, `POST /api/team/package`,
+  `POST /api/team/answer` (заголовок `X-Team-Token`); `GET /api/admin/state`,
+  `POST /api/admin/start`, `POST /api/admin/finalize` (`{ overrides: { teamId: true|false } }`),
+  `POST /api/admin/settings` (`{ scoringMode }`, до старта) (заголовок `X-Admin-Token`);
+  `GET /api/public/state`, `GET /api/health`.
+
+Смоук на реальных вопросах BINGO_TG (6 команд × 6, через HTTP):
+
+```bash
+npm run smoke:server                 # node tools/smoke_server.mjs [--packages BINGO_TG] [--seed 7]
+# → 36 вопросов, k 1..4, статус finished, сумма очков сходится (270 == 270)
+```
 
 ## Тест-прогон ботами (`tools/simulate_game.mjs`)
 

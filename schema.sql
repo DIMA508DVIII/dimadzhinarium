@@ -1,5 +1,5 @@
 -- ===================================================================
---  Димаджинариум — схема SQLite (заготовка M0, ещё не подключена к движку).
+--  Димаджинариум — схема SQLite (сервер: лобби + игра).
 --  От 3 до 7 команд (team_count); на вопрос автора отвечают N−1 команд.
 --  В раунде r слот i — вопрос №r команды с позицией i (порядок команд).
 -- ===================================================================
@@ -8,8 +8,10 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS teams (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
+  token TEXT UNIQUE,                                    -- токен команды (вход в лобби/игру)
   is_bot INTEGER NOT NULL DEFAULT 0,                    -- ботовая команда (участник)
-  position INTEGER NOT NULL DEFAULT 0 CHECK (position BETWEEN 0 AND 6) -- порядок в раунде
+  position INTEGER NOT NULL DEFAULT 0 CHECK (position BETWEEN 0 AND 6), -- порядок в раунде
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS games (
@@ -20,6 +22,15 @@ CREATE TABLE IF NOT EXISTS games (
   scoring_mode TEXT NOT NULL DEFAULT 'normal' CHECK (scoring_mode IN ('normal', 'hardcore')),
   current_round INTEGER NOT NULL DEFAULT 0, -- 1..6 (номер вопроса автора)
   current_slot INTEGER NOT NULL DEFAULT 0   -- 0..team_count−1 (позиция команды в раунде)
+);
+
+-- Присланные командами пакеты (сырьё/мета для админки).
+CREATE TABLE IF NOT EXISTS packages (
+  team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+  format TEXT NOT NULL CHECK (format IN ('json', 'docx')),
+  payload TEXT,                               -- сырой JSON (для json) / имя файла (для docx)
+  meta TEXT,                                  -- JSON: { warnings, questionsCount, filename }
+  submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Вопросы, присланные командами до игры: по 6 вопросов от команды (round_no = 1..6).
@@ -36,6 +47,8 @@ CREATE TABLE IF NOT EXISTS questions (
   rejected_answers TEXT,
   commentary TEXT,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finalized_at TEXT,                          -- когда вопрос закрыт (подсчитаны очки)
   UNIQUE (game_id, author_team_id, round_no),
   UNIQUE (game_id, round_no, slot_no)
 );

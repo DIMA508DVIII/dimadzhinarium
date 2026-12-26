@@ -1,0 +1,654 @@
+// ===================================================================
+//  game.mjs — бизнес-логика «Димаджинариума» без HTTP:
+//    лобби: команды входят (имя → токен), присылают пакет из 6 вопросов
+//      (JSON вставкой или DOCX-файлом), пакет валидируется и кладётся
+//      в questions (round_no = 1..6, slot_no = позиция команды);
+//    старт: админ запускает игру, когда пакеты прислали 3…7 команд;
+//    игра: раунд r, слот s → вопрос №r команды с позицией s; отвечают
+//      N−1 команд; ведущий фиксирует вопрос (автопроверка зачётом LQUIZ
+//      + ручные поправки) → score_events по awardQuestion (normal/hardcore);
+//      после 6·N вопросов — finished.
+// ===================================================================
+import { randomBytes } from 'node:crypto';
+import { parseDocx } from './docx_parse.mjs';
+import { acceptedOf, validatePackage } from './validate_questions.mjs';
+import { isAcceptedAnswer, mainAnswerFrom } from './answer_clean.mjs';
+import {
+  awardQuestion,
+  answeringFor,
+  MODES,
+  DEFAULT_MODE,
+  TEAMS_MIN,
+  TEAMS_MAX,
+} from './scoring.mjs';
+import { openDb } from './db.mjs';
+
+export { openDb };
+export const GAME_ID = 'main';
+export const ROUNDS = 6;
+export const QUESTIONS_PER_TEAM = ROUNDS;
+
+export class GameError extends Error {
+  constructor(message, { status = 400, details = null } = {}) {
+    super(message);
+    this.name = 'GameError';
+    this.status = status;
+    this.details = details;
+  }
+}
+
+function safeJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** Создать единственную игру (id='main', статус 'questions' — сбор пакетов), если её нет. */
+export function ensureGame(db) {
+  let game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
+  if (!game) {
+    db.prepare(
+      "INSERT INTO games (id, status, team_count, scoring_mode) VALUES (?, 'questions', 6, ?)"
+    ).run(GAME_ID, DEFAULT_MODE);
+    game = db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID);
+  }
+  return game;
+}
+
+export function getGame(db) {
+  return db.prepare('SELECT * FROM games WHERE id = ?').get(GAME_ID) ?? ensureGame(db);
+}
+
+/** Команды с пакетами: количество вопросов, формат, мета. */
+export function listTeams(db) {
+  return db
+    .prepare(
+      `SELECT t.*, p.format AS format, p.meta AS meta, p.payload AS payload,
+              p.submitted_at AS package_submitted_at,
+              (SELECT COUNT(*) FROM questions q
+                WHERE q.game_id = ? AND q.author_team_id = t.id) AS questions_count
+         FROM teams t
+         LEFT JOIN packages p ON p.team_id = t.id
+        ORDER BY t.position, t.id`
+    )
+    .all(GAME_ID);
+}
+
+export function teamByToken(db, token) {
+  const team = token
+    ? db.prepare('SELECT * FROM teams WHERE token = ?').get(String(token))
+    : null;
+  if (!team) throw new GameError('неизвестный токен команды', { status: 401 });
+  return team;
+}
+
+/** Вход команды в лобби: имя → команда + токен. Позиция = порядок входа (0..N−1). */
+export function joinTeam(db, rawName) {
+  ensureGame(db);
+  const game = getGame(db);
+  const name = String(rawName ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (name.length < 2 || name.length > 40) throw new GameError('имя команды: от 2 до 40 символов');
+  if (game.status !== 'questions') {
+    throw new GameError('регистрация закрыта: игра уже идёт или завершена', { status: 409 });
+  }
+  // SQLite COLLATE NOCASE не сворачивает кириллицу — сравниваем в JS
+  const existingNames = db.prepare('SELECT name FROM teams').all();
+  if (existingNames.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+    throw new GameError(`команда «${name}» уже есть`, { status: 409 });
+  }
+  const count = db.prepare('SELECT COUNT(*) AS c FROM teams').get().c;
+  if (count >= TEAMS_MAX) throw new GameError(`максимум ${TEAMS_MAX} команд`, { status: 409 });
+  const token = randomBytes(12).toString('hex');
+  const res = db
+    .prepare('INSERT INTO teams (name, token, position) VALUES (?, ?, ?)')
+    .run(name, token, count);
+  const team = db.prepare('SELECT * FROM teams WHERE id = ?').get(Number(res.lastInsertRowid));
+  return { team, token };
+}
+
+/** Привести вопрос к хранимому виду: основной ответ + зачёт (из answer и accepted_answers). */
+export function normalizeQuestion(q) {
+  const rawAnswer = String(q?.answer ?? '').trim();
+  const accepted = acceptedOf(q);
+  const main = mainAnswerFrom(rawAnswer) || rawAnswer;
+  return {
+    text: String(q?.text ?? '').trim(),
+    answer: main,
+    accepted_answers: accepted.length ? accepted.join('; ') : null,
+    rejected_answers: q?.rejected_answers != null ? String(q.rejected_answers).trim() || null : null,
+    commentary: q?.commentary != null ? String(q.commentary).trim() || null : null,
+  };
+}
+
+function parseJsonPackage(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new GameError(`JSON не разобран: ${error.message}`);
+  }
+  let questions = null;
+  let teamField = null;
+  if (Array.isArray(data)) {
+    if (data.length > 0 && data[0] && typeof data[0] === 'object' && Array.isArray(data[0].questions)) {
+      if (data.length > 1) throw new GameError('в файле несколько пакетов — пришлите один');
+      questions = data[0].questions;
+      teamField = data[0].team ?? null;
+    } else {
+      questions = data;
+    }
+  } else if (data && typeof data === 'object' && Array.isArray(data.questions)) {
+    questions = data.questions;
+    teamField = data.team ?? null;
+  }
+  if (!Array.isArray(questions)) {
+    throw new GameError('ожидается { team, questions: [...] } или массив вопросов');
+  }
+  return { questions, teamField };
+}
+
+function parseDocxPackage(base64) {
+  const buf = Buffer.from(String(base64 ?? ''), 'base64');
+  if (buf.length < 4) throw new GameError('пустой или битый DOCX (нет данных)');
+  let parsed;
+  try {
+    parsed = parseDocx(buf, { embedImages: false });
+  } catch (error) {
+    throw new GameError(`DOCX не разобран: ${error.message}`);
+  }
+  const warnings = [...(parsed.warnings ?? [])];
+  const withMedia = (parsed.questions ?? []).filter((q) => Number(q.needs_media) === 1).length;
+  if (withMedia) warnings.push(`вопросов с картинками: ${withMedia} — картинки в игре не показываются`);
+  const questions = (parsed.questions ?? []).map((q) => ({
+    text: q.text,
+    answer: q.answer,
+    commentary: q.commentary || null,
+  }));
+  return { questions, warnings };
+}
+
+function preparePackage(team, input) {
+  const format = String(input?.format ?? '').toLowerCase();
+  let questions;
+  let warnings = [];
+  let payload = null;
+  let teamField = null;
+  let filename = null;
+  if (format === 'json') {
+    const text = typeof input.json === 'string' ? input.json : '';
+    if (!text.trim()) throw new GameError('пустой JSON');
+    ({ questions, teamField } = parseJsonPackage(text));
+    payload = text;
+  } else if (format === 'docx') {
+    filename = input.filename ? String(input.filename).slice(0, 120) : 'package.docx';
+    const parsed = parseDocxPackage(input.base64 ?? input.docxBase64 ?? '');
+    questions = parsed.questions;
+    warnings = parsed.warnings;
+    payload = filename;
+  } else {
+    throw new GameError("format должен быть 'json' или 'docx'");
+  }
+  if (!Array.isArray(questions)) throw new GameError('в пакете нет вопросов');
+  if (questions.length !== QUESTIONS_PER_TEAM) {
+    throw new GameError(
+      `нужно ровно ${QUESTIONS_PER_TEAM} вопросов, получено ${questions.length}`
+    );
+  }
+  const { errors, warnings: validatorWarnings } = validatePackage({
+    team: team.name,
+    questions,
+  });
+  warnings.push(...validatorWarnings);
+  if (errors.length) {
+    throw new GameError('пакет не прошёл проверку', { details: { errors, warnings } });
+  }
+  if (teamField && String(teamField).trim().toLowerCase() !== team.name.toLowerCase()) {
+    warnings.push(`в пакете указана команда «${teamField}» — сохраняем за «${team.name}»`);
+  }
+  const normalized = questions.map(normalizeQuestion);
+  return { format, questions: normalized, warnings, payload, filename };
+}
+
+/** Принять пакет вопросов от команды (до старта игры). Повторная отправка заменяет пакет. */
+export function submitPackage(db, token, input) {
+  ensureGame(db);
+  const team = teamByToken(db, token);
+  const game = getGame(db);
+  if (game.status !== 'questions') {
+    throw new GameError('приём пакетов закрыт: игра уже идёт или завершена', { status: 409 });
+  }
+  const prep = preparePackage(team, input);
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM questions WHERE game_id = ? AND author_team_id = ?').run(
+      GAME_ID,
+      team.id
+    );
+    const ins = db.prepare(
+      `INSERT INTO questions (game_id, author_team_id, round_no, slot_no, text, answer,
+         accepted_answers, rejected_answers, commentary, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`
+    );
+    prep.questions.forEach((q, i) => {
+      ins.run(
+        GAME_ID,
+        team.id,
+        i + 1,
+        team.position,
+        q.text,
+        q.answer,
+        q.accepted_answers,
+        q.rejected_answers,
+        q.commentary
+      );
+    });
+    const meta = JSON.stringify({
+      warnings: prep.warnings,
+      questionsCount: prep.questions.length,
+      filename: prep.filename,
+    });
+    db.prepare(
+      `INSERT INTO packages (team_id, format, payload, meta, submitted_at)
+       VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(team_id) DO UPDATE SET
+         format = excluded.format, payload = excluded.payload, meta = excluded.meta,
+         submitted_at = CURRENT_TIMESTAMP`
+    ).run(team.id, prep.format, prep.payload, meta);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return {
+    questionsCount: prep.questions.length,
+    warnings: prep.warnings,
+    format: prep.format,
+  };
+}
+
+export function setScoringMode(db, mode) {
+  if (!MODES.includes(mode)) {
+    throw new GameError(`режим должен быть одним из: ${MODES.join(', ')}`);
+  }
+  const game = getGame(db);
+  if (game.status !== 'questions') {
+    throw new GameError('режим начисления можно менять только до старта игры', { status: 409 });
+  }
+  db.prepare('UPDATE games SET scoring_mode = ? WHERE id = ?').run(mode, GAME_ID);
+  return getGame(db);
+}
+
+/** Старт игры админом: 3…7 команд, у всех по 6 вопросов. */
+export function startGame(db, { mode } = {}) {
+  const game = getGame(db);
+  if (game.status !== 'questions') {
+    throw new GameError('игру можно стартовать только из лобби', { status: 409 });
+  }
+  const teams = listTeams(db);
+  if (teams.length < TEAMS_MIN) {
+    throw new GameError(`нужно минимум ${TEAMS_MIN} команды (сейчас ${teams.length})`);
+  }
+  if (teams.length > TEAMS_MAX) throw new GameError(`максимум ${TEAMS_MAX} команд`);
+  const notReady = teams.filter((t) => t.questions_count !== QUESTIONS_PER_TEAM);
+  if (notReady.length) {
+    throw new GameError(
+      `не все прислали пакеты: ${notReady
+        .map((t) => `${t.name} (${t.questions_count}/${QUESTIONS_PER_TEAM})`)
+        .join(', ')}`
+    );
+  }
+  if (mode !== undefined && !MODES.includes(mode)) {
+    throw new GameError(`режим должен быть одним из: ${MODES.join(', ')}`);
+  }
+  db.prepare(
+    `UPDATE games SET status = 'playing', team_count = ?, scoring_mode = ?,
+       current_round = 1, current_slot = 0
+     WHERE id = ?`
+  ).run(teams.length, mode ?? game.scoring_mode, GAME_ID);
+  return getGame(db);
+}
+
+/** Текущий вопрос (round = current_round, slot = current_slot) или null. */
+export function getCurrentQuestion(db, game = getGame(db)) {
+  if (game.status !== 'playing') return null;
+  return (
+    db
+      .prepare(
+        `SELECT q.*, t.name AS author_name
+           FROM questions q JOIN teams t ON t.id = q.author_team_id
+          WHERE q.game_id = ? AND q.round_no = ? AND q.slot_no = ?`
+      )
+      .get(GAME_ID, game.current_round, game.current_slot) ?? null
+  );
+}
+
+export function totalQuestions(game) {
+  return ROUNDS * game.team_count;
+}
+
+export function questionNumber(game, q) {
+  return (q.round_no - 1) * game.team_count + q.slot_no + 1;
+}
+
+/** Ответ команды на текущий вопрос (можно переписать до фиксации). */
+export function submitAnswer(db, token, rawAnswer) {
+  const game = getGame(db);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  const team = teamByToken(db, token);
+  const q = getCurrentQuestion(db, game);
+  if (!q) throw new GameError('нет активного вопроса', { status: 409 });
+  if (q.author_team_id === team.id) {
+    throw new GameError('на свой вопрос команда не отвечает', { status: 409 });
+  }
+  if (q.finalized_at) throw new GameError('вопрос уже закрыт', { status: 409 });
+  const answer = String(rawAnswer ?? '').trim();
+  if (!answer) throw new GameError('пустой ответ');
+  if (answer.length > 300) throw new GameError('ответ длиннее 300 символов');
+  db.prepare(
+    `INSERT INTO submissions (question_id, team_id, answer_raw, submitted_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(question_id, team_id) DO UPDATE SET
+       answer_raw = excluded.answer_raw, submitted_at = CURRENT_TIMESTAMP,
+       is_correct = NULL, checked_at = NULL`
+  ).run(q.id, team.id, answer);
+  return { questionId: q.id, answer };
+}
+
+/**
+ * Зафиксировать текущий вопрос: автопроверка зачётом LQUIZ (+ overrides
+ * {teamId: true|false} от ведущего), score_events по awardQuestion,
+ * переход к следующему вопросу / финал.
+ */
+export function finalizeQuestion(db, { overrides } = {}) {
+  const game = getGame(db);
+  if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
+  const q = getCurrentQuestion(db, game);
+  if (!q) throw new GameError('нет активного вопроса', { status: 409 });
+  if (q.finalized_at) throw new GameError('вопрос уже зафиксирован', { status: 409 });
+  const answering = answeringFor(game.team_count);
+  const teams = db.prepare('SELECT * FROM teams ORDER BY position, id').all();
+  const answerTeams = teams.filter((t) => t.id !== q.author_team_id);
+  let result;
+  db.exec('BEGIN');
+  try {
+    // кто не успел ответить — получает пустой ответ (неверно)
+    for (const t of answerTeams) {
+      const exists = db
+        .prepare('SELECT id FROM submissions WHERE question_id = ? AND team_id = ?')
+        .get(q.id, t.id);
+      if (!exists) {
+        db.prepare(
+          `INSERT INTO submissions (question_id, team_id, answer_raw, is_correct, checked_at)
+           VALUES (?, ?, NULL, 0, CURRENT_TIMESTAMP)`
+        ).run(q.id, t.id);
+      }
+    }
+    const subs = db
+      .prepare(
+        `SELECT s.*, t.name AS team_name FROM submissions s
+           JOIN teams t ON t.id = s.team_id
+          WHERE s.question_id = ? ORDER BY t.position`
+      )
+      .all(q.id);
+    const correctTeamIds = [];
+    const results = [];
+    for (const s of subs) {
+      if (s.team_id === q.author_team_id) continue;
+      const auto = isAcceptedAnswer(
+        s.answer_raw ?? '',
+        q.answer,
+        q.accepted_answers,
+        q.rejected_answers
+      );
+      const hasOverride =
+        overrides &&
+        typeof overrides === 'object' &&
+        Object.prototype.hasOwnProperty.call(overrides, String(s.team_id));
+      const isCorrect = hasOverride ? Boolean(overrides[String(s.team_id)]) : auto;
+      db.prepare('UPDATE submissions SET is_correct = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+        isCorrect ? 1 : 0,
+        s.id
+      );
+      if (isCorrect) correctTeamIds.push(s.team_id);
+      results.push({
+        teamId: s.team_id,
+        teamName: s.team_name,
+        answer: s.answer_raw,
+        autoCorrect: auto,
+        isCorrect,
+      });
+    }
+    const k = correctTeamIds.length;
+    const awards = awardQuestion(k, {
+      authorTeamId: q.author_team_id,
+      correctTeamIds,
+      answering,
+      mode: game.scoring_mode,
+    });
+    db.prepare('DELETE FROM score_events WHERE question_id = ?').run(q.id);
+    for (const a of awards) {
+      db.prepare(
+        `INSERT INTO score_events (game_id, question_id, team_id, role, points, correct_count)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(GAME_ID, q.id, a.teamId, a.role, a.points, k);
+    }
+    db.prepare('UPDATE questions SET finalized_at = CURRENT_TIMESTAMP WHERE id = ?').run(q.id);
+    let round = game.current_round;
+    let slot = game.current_slot + 1;
+    if (slot >= game.team_count) {
+      slot = 0;
+      round += 1;
+    }
+    let finished = false;
+    if (round > ROUNDS) {
+      finished = true;
+      round = ROUNDS;
+      slot = game.team_count - 1;
+    }
+    db.prepare(
+      'UPDATE games SET status = ?, current_round = ?, current_slot = ? WHERE id = ?'
+    ).run(finished ? 'finished' : 'playing', round, slot, GAME_ID);
+    db.exec('COMMIT');
+    result = {
+      k,
+      answering,
+      mode: game.scoring_mode,
+      results,
+      awards,
+      finished,
+      next: { round, slot },
+    };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return result;
+}
+
+export function leaderboard(db) {
+  return db
+    .prepare(
+      `SELECT t.id AS teamId, t.name AS name, t.position AS position,
+              COALESCE(SUM(e.points), 0) AS points
+         FROM teams t LEFT JOIN score_events e ON e.team_id = t.id
+        GROUP BY t.id
+        ORDER BY points DESC, t.position`
+    )
+    .all();
+}
+
+/** Состояние для страницы команды. */
+export function teamState(db, token) {
+  const game = getGame(db);
+  const team = teamByToken(db, token);
+  const teams = listTeams(db);
+  const pkg = db.prepare('SELECT * FROM packages WHERE team_id = ?').get(team.id);
+  const meta = pkg?.meta ? safeJson(pkg.meta) : null;
+  const q = getCurrentQuestion(db, game);
+  let question = null;
+  if (q) {
+    const mine = db
+      .prepare('SELECT * FROM submissions WHERE question_id = ? AND team_id = ?')
+      .get(q.id, team.id);
+    const events = q.finalized_at
+      ? db
+          .prepare('SELECT team_id AS teamId, role, points FROM score_events WHERE question_id = ?')
+          .all(q.id)
+      : [];
+    const k = q.finalized_at
+      ? db.prepare('SELECT COUNT(*) AS c FROM submissions WHERE question_id = ? AND is_correct = 1').get(q.id).c
+      : null;
+    const myEvent = events.find((e) => e.teamId === team.id) ?? null;
+    question = {
+      round: q.round_no,
+      slot: q.slot_no,
+      number: questionNumber(game, q),
+      total: totalQuestions(game),
+      isAuthor: q.author_team_id === team.id,
+      authorName: q.author_name,
+      text: q.text,
+      finalized: Boolean(q.finalized_at),
+      myAnswer: mine?.answer_raw ?? null,
+      myCorrect: mine ? (mine.is_correct === null ? null : Boolean(mine.is_correct)) : null,
+      answer: q.finalized_at ? q.answer : null,
+      accepted: q.finalized_at ? q.accepted_answers : null,
+      commentary: q.finalized_at ? q.commentary : null,
+      k,
+      myPoints: myEvent ? myEvent.points : 0,
+    };
+  }
+  return {
+    team: { id: team.id, name: team.name, position: team.position },
+    game: {
+      status: game.status,
+      teamCount: game.team_count,
+      scoringMode: game.scoring_mode,
+      currentRound: game.current_round,
+      currentSlot: game.current_slot,
+      totalQuestions: totalQuestions(game),
+    },
+    teams: teams.map((t) => ({
+      id: t.id,
+      name: t.name,
+      position: t.position,
+      submitted: t.questions_count === QUESTIONS_PER_TEAM,
+    })),
+    package: pkg
+      ? {
+          submitted: true,
+          format: pkg.format,
+          questionsCount: meta?.questionsCount ?? 0,
+          warnings: meta?.warnings ?? [],
+          filename: meta?.filename ?? null,
+          submittedAt: pkg.submitted_at,
+        }
+      : { submitted: false },
+    question,
+    leaderboard: leaderboard(db),
+  };
+}
+
+/** Состояние для админки: команды, текущий вопрос с ответами, лидерборд. */
+export function adminState(db) {
+  const game = getGame(db);
+  const teams = listTeams(db);
+  const q = getCurrentQuestion(db, game);
+  let question = null;
+  if (q) {
+    const answeringTeams = teams.filter((t) => t.id !== q.author_team_id);
+    const subs = db
+      .prepare(
+        `SELECT s.*, t.name AS team_name FROM submissions s
+           JOIN teams t ON t.id = s.team_id
+          WHERE s.question_id = ? ORDER BY t.position`
+      )
+      .all(q.id);
+    const byTeam = new Map(subs.map((s) => [s.team_id, s]));
+    const rows = answeringTeams.map((t) => {
+      const s = byTeam.get(t.id);
+      const answer = s?.answer_raw ?? null;
+      const autoCorrect = s
+        ? isAcceptedAnswer(answer ?? '', q.answer, q.accepted_answers, q.rejected_answers)
+        : false;
+      return {
+        teamId: t.id,
+        teamName: t.name,
+        submitted: Boolean(s && s.submitted_at),
+        answer,
+        isCorrect: s ? (s.is_correct === null ? null : Boolean(s.is_correct)) : null,
+        autoCorrect,
+      };
+    });
+    const events = db
+      .prepare(
+        `SELECT e.team_id AS teamId, t.name AS teamName, e.role AS role, e.points AS points
+           FROM score_events e JOIN teams t ON t.id = e.team_id
+          WHERE e.question_id = ? ORDER BY e.role, t.position`
+      )
+      .all(q.id);
+    const k = q.finalized_at
+      ? db.prepare('SELECT COUNT(*) AS c FROM submissions WHERE question_id = ? AND is_correct = 1').get(q.id).c
+      : null;
+    question = {
+      id: q.id,
+      round: q.round_no,
+      slot: q.slot_no,
+      number: questionNumber(game, q),
+      total: totalQuestions(game),
+      authorTeamId: q.author_team_id,
+      authorName: q.author_name,
+      text: q.text,
+      answer: q.answer,
+      accepted_answers: q.accepted_answers,
+      rejected_answers: q.rejected_answers,
+      commentary: q.commentary,
+      finalized: Boolean(q.finalized_at),
+      submissions: rows,
+      k,
+      answering: answeringFor(game.team_count),
+      events,
+    };
+  }
+  const ready = teams.filter((t) => t.questions_count === QUESTIONS_PER_TEAM).length;
+  const notReady = teams.filter((t) => t.questions_count !== QUESTIONS_PER_TEAM);
+  let startHint = null;
+  if (game.status === 'questions') {
+    if (teams.length < TEAMS_MIN) startHint = `нужно минимум ${TEAMS_MIN} команды (сейчас ${teams.length})`;
+    else if (notReady.length) startHint = `ждут пакеты: ${notReady.map((t) => t.name).join(', ')}`;
+    else startHint = null;
+  }
+  return {
+    game: {
+      id: game.id,
+      status: game.status,
+      teamCount: teams.length,
+      scoringMode: game.scoring_mode,
+      currentRound: game.current_round,
+      currentSlot: game.current_slot,
+      totalQuestions: ROUNDS * teams.length,
+    },
+    teams: teams.map((t) => ({
+      id: t.id,
+      name: t.name,
+      position: t.position,
+      isBot: Boolean(t.is_bot),
+      submitted: t.questions_count === QUESTIONS_PER_TEAM,
+      questionsCount: t.questions_count,
+      format: t.format ?? null,
+      warnings: t.meta ? safeJson(t.meta)?.warnings ?? [] : [],
+      submittedAt: t.package_submitted_at ?? null,
+    })),
+    canStart:
+      game.status === 'questions' &&
+      teams.length >= TEAMS_MIN &&
+      teams.length <= TEAMS_MAX &&
+      ready === teams.length,
+    startHint,
+    question,
+    leaderboard: leaderboard(db),
+  };
+}

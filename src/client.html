@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Димаджинариум — команда</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #10131a; color: #e6e9ef; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 18px; background: #171b24; border-bottom: 1px solid #262c3a; font-weight: 700; font-size: 18px; }
+  header .sub { color: #8b93a7; font-weight: 400; font-size: 13px; margin-left: 8px; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+  .card { background: #171b24; border: 1px solid #262c3a; border-radius: 10px; padding: 14px 16px; }
+  h2, h3 { margin: 0 0 10px; font-size: 16px; }
+  .muted { color: #8b93a7; font-size: 13px; }
+  input, textarea, select { width: 100%; background: #0e1117; color: #e6e9ef; border: 1px solid #2d3446; border-radius: 8px; padding: 9px 10px; font: inherit; }
+  textarea { resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { background: #33405a; color: #93a0b8; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .file-btn { display: inline-block; background: #2b3446; border: 1px solid #3a4459; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 14px; }
+  .file-btn input { display: none; }
+  .ok { color: #4ade80; }
+  .err { color: #f87171; }
+  .warn { color: #fbbf24; }
+  #q-text { white-space: pre-wrap; font-size: 16px; margin: 8px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 5px 6px; border-bottom: 1px solid #242b3a; text-align: left; font-size: 14px; }
+  th { color: #8b93a7; font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  tr.me td { color: #93c5fd; font-weight: 600; }
+  #result-box { margin-top: 10px; font-size: 15px; }
+  ul.plain { margin: 6px 0 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<header>Димаджинариум <span class="sub">команда</span></header>
+<main>
+  <section id="join-box" class="card">
+    <h2>Вход команды</h2>
+    <form id="join-form" class="row">
+      <input id="join-name" placeholder="Название команды" maxlength="40" required style="flex:1; min-width:200px">
+      <button type="submit">Войти</button>
+    </form>
+    <div id="join-error" class="err"></div>
+  </section>
+
+  <section id="app" hidden style="display:grid; gap:14px">
+    <div class="card">
+      <div id="team-line" class="muted"></div>
+      <div id="status-line" style="margin-top:4px"></div>
+    </div>
+
+    <div class="card" id="package-box">
+      <h3>Ваш пакет вопросов</h3>
+      <p class="muted">Нужно ровно 6 вопросов. Вставьте JSON или импортируйте DOCX. Пакет можно переотправить до старта игры.</p>
+      <div id="pkg-status"></div>
+      <textarea id="json-text" rows="9" placeholder='{"team":"Название","questions":[{"text":"Текст вопроса","answer":"Ответ","accepted_answers":"Зачёт1; Зачёт2","commentary":"Комментарий"}]}'></textarea>
+      <div class="row">
+        <button id="send-json">Отправить JSON</button>
+        <label class="file-btn">Импортировать DOCX<input id="docx-file" type="file" accept=".docx"></label>
+        <span id="pkg-busy" class="muted"></span>
+      </div>
+      <div id="pkg-result"></div>
+    </div>
+
+    <div class="card" id="question-box" hidden>
+      <div id="q-head" class="muted"></div>
+      <div id="q-text"></div>
+      <div id="q-author" class="muted"></div>
+      <div id="answer-box">
+        <div class="row" style="align-items:stretch">
+          <textarea id="answer-text" rows="2" placeholder="Ваш ответ…" style="flex:1"></textarea>
+          <button id="send-answer">Ответить</button>
+        </div>
+        <div id="answer-status" class="muted" style="margin-top:6px"></div>
+      </div>
+      <div id="result-box"></div>
+    </div>
+
+    <div class="card">
+      <h3>Лидерборд</h3>
+      <table>
+        <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
+        <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+
+    <div class="row">
+      <button id="leave-btn" style="background:#2b3446">Сменить команду (забыть токен)</button>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  const LS_TOKEN = 'dim_team_token';
+  const $ = (id) => document.getElementById(id);
+  let token = localStorage.getItem(LS_TOKEN) || '';
+  let currentQuestion = null;
+  let pollTimer = null;
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  async function api(path, { method = 'GET', body, auth = true } = {}) {
+    const headers = { 'content-type': 'application/json' };
+    if (auth && token) headers['x-team-token'] = token;
+    const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    let data = null;
+    try { data = await res.json(); } catch { data = { ok: false, error: 'ответ сервера не JSON' }; }
+    return { status: res.status, data };
+  }
+
+  function showJoin(msg = '') {
+    $('join-box').hidden = false;
+    $('app').hidden = true;
+    $('join-error').textContent = msg;
+  }
+
+  function renderError(el, data) {
+    // Всё, что идёт в innerHTML, экранируется esc() (ошибки могут содержать имя команды/текст).
+    const parts = [`❌ ${esc(data.error || 'ошибка')}`];
+    const errs = data.details && data.details.errors;
+    if (Array.isArray(errs) && errs.length) {
+      parts.push('<ul class="plain">' + errs.map((e) => `<li>${esc(e)}</li>`).join('') + '</ul>');
+    }
+    el.innerHTML = parts.join('');
+  }
+
+  function renderWarnings(warnings) {
+    if (!warnings || !warnings.length) return '';
+    return '<ul class="plain warn">' + warnings.map((w) => `<li>⚠️ ${esc(w)}</li>`).join('') + '</ul>';
+  }
+
+  $('join-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = $('join-name').value.trim();
+    if (!name) return;
+    const { data } = await api('/api/join', { method: 'POST', body: { name }, auth: false });
+    if (!data.ok) { showJoin(data.error || 'не удалось войти'); return; }
+    token = data.token;
+    localStorage.setItem(LS_TOKEN, token);
+    $('join-error').textContent = '';
+    poll();
+  });
+
+  $('leave-btn').addEventListener('click', () => {
+    localStorage.removeItem(LS_TOKEN);
+    token = '';
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    showJoin('');
+  });
+
+  function base64OfFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const bytes = new Uint8Array(reader.result);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        resolve(btoa(bin));
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  async function sendPackage(body) {
+    $('pkg-busy').textContent = 'отправляем…';
+    $('pkg-result').innerHTML = '';
+    const { data } = await api('/api/team/package', { method: 'POST', body });
+    $('pkg-busy').textContent = '';
+    if (data.ok) {
+      $('pkg-result').innerHTML = `<div class="ok">✅ Пакет принят: ${data.questionsCount} вопрос(ов) (${esc(data.format)})</div>` + renderWarnings(data.warnings);
+      poll();
+    } else {
+      renderError($('pkg-result'), data);
+    }
+  }
+
+  $('send-json').addEventListener('click', () => {
+    sendPackage({ format: 'json', json: $('json-text').value });
+  });
+
+  $('docx-file').addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    try {
+      const base64 = await base64OfFile(file);
+      await sendPackage({ format: 'docx', filename: file.name, base64 });
+    } catch (e) {
+      $('pkg-result').innerHTML = `<div class="err">❌ не удалось прочитать файл: ${esc(e.message)}</div>`;
+    }
+    ev.target.value = '';
+  });
+
+  $('send-answer').addEventListener('click', async () => {
+    const answer = $('answer-text').value.trim();
+    if (!answer) { $('answer-status').textContent = 'Введите ответ'; return; }
+    const { data } = await api('/api/team/answer', { method: 'POST', body: { answer } });
+    $('answer-status').textContent = data.ok ? '✅ Ответ отправлен (можно изменить до фиксации)' : `❌ ${data.error}`;
+    poll();
+  });
+
+  function renderState(st) {
+    $('join-box').hidden = true;
+    $('app').hidden = false;
+    $('team-line').textContent = `Команда «${st.team.name}» · позиция ${st.team.position + 1}`;
+
+    const g = st.game;
+    const submittedCount = st.teams.filter((t) => t.submitted).length;
+    if (g.status === 'questions') {
+      $('status-line').textContent = `Лобби: пакеты прислали ${submittedCount} из ${st.teams.length} команд · ждём старта от ведущего`;
+    } else if (g.status === 'playing') {
+      $('status-line').textContent = `Идёт игра · раунд ${g.currentRound} · слот ${g.currentSlot + 1} · режим: ${g.scoringMode}`;
+    } else if (g.status === 'finished') {
+      $('status-line').textContent = `Игра завершена · режим: ${g.scoringMode}`;
+    } else {
+      $('status-line').textContent = `Статус: ${g.status}`;
+    }
+
+    // пакет
+    $('package-box').hidden = g.status !== 'questions';
+    if (st.package.submitted) {
+      const fileNote = st.package.filename ? ` · ${st.package.filename}` : '';
+      $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}</div>` + renderWarnings(st.package.warnings);
+    } else {
+      $('pkg-status').innerHTML = `<div class="warn">Пакет ещё не прислан</div>`;
+    }
+
+    // вопрос
+    const q = st.question;
+    if (!q) {
+      $('question-box').hidden = true;
+      $('result-box').innerHTML = '';
+      currentQuestion = null;
+    } else {
+      $('question-box').hidden = false;
+      $('q-head').textContent = `${g.status === 'finished' ? 'Последний вопрос' : 'Вопрос'} · раунд ${q.round} · №${q.number} из ${q.total}`;
+      $('q-text').textContent = q.text;
+      $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
+      const key = `${q.round}:${q.slot}`;
+      if (key !== currentQuestion) {
+        currentQuestion = key;
+        $('answer-text').value = q.myAnswer || '';
+        $('answer-status').textContent = q.myAnswer ? 'Ответ уже отправлен — можно изменить до фиксации' : '';
+      }
+      if (q.isAuthor) {
+        $('answer-box').hidden = true;
+        $('result-box').innerHTML = `<div class="muted">Это ваш вопрос — его зачитывает ведущий. Ваша команда не отвечает.</div>`;
+      } else if (q.finalized) {
+        $('answer-box').hidden = true;
+        const verdict = q.myCorrect === null ? '' : (q.myCorrect ? '<span class="ok">✅ верно</span>' : '<span class="err">❌ неверно</span>');
+        $('result-box').innerHTML =
+          `<div>Ваш ответ: <b>${esc(q.myAnswer || '—')}</b> ${verdict} · +${q.myPoints} очк.</div>` +
+          `<div style="margin-top:6px">Правильный ответ: <b>${esc(q.answer)}</b></div>` +
+          (q.accepted ? `<div class="muted">Зачёт: ${esc(q.accepted)}</div>` : '') +
+          (q.commentary ? `<div class="muted" style="margin-top:6px; white-space:pre-wrap">${esc(q.commentary)}</div>` : '') +
+          `<div class="muted" style="margin-top:6px">Верно ответили: ${q.k} из ${g.teamCount - 1}</div>`;
+      } else {
+        $('answer-box').hidden = false;
+        $('result-box').innerHTML = '';
+        if (q.myAnswer) $('answer-text').value = q.myAnswer;
+        $('answer-status').textContent = q.myAnswer ? 'Ответ уже отправлен — можно изменить до фиксации' : '';
+      }
+    }
+    if (g.status === 'finished') {
+      $('answer-box').hidden = true;
+    }
+
+    // лидерборд
+    $('leaderboard').innerHTML = st.leaderboard
+      .map((row, i) => `<tr class="${row.name === st.team.name ? 'me' : ''}"><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
+      .join('');
+  }
+
+  async function poll() {
+    if (!token) { showJoin(''); return; }
+    try {
+      const { status, data } = await api('/api/team/state');
+      if (status === 401) {
+        localStorage.removeItem(LS_TOKEN);
+        token = '';
+        showJoin('Токен команды не найден на сервере — войдите заново');
+        return;
+      }
+      if (!data.ok) { $('status-line').textContent = `Ошибка: ${data.error}`; return; }
+      renderState(data);
+    } catch (e) {
+      $('status-line').textContent = `Нет связи с сервером: ${e.message}`;
+    }
+  }
+
+  if (token) {
+    poll();
+    pollTimer = setInterval(poll, 1000);
+  } else {
+    showJoin('');
+  }
+})();
+</script>
+</body>
+</html>

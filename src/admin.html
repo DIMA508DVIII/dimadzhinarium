@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Димаджинариум — админка</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #10131a; color: #e6e9ef; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 18px; background: #171b24; border-bottom: 1px solid #262c3a; font-weight: 700; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  header .sub { color: #8b93a7; font-weight: 400; font-size: 13px; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+  .card { background: #171b24; border: 1px solid #262c3a; border-radius: 10px; padding: 14px 16px; }
+  h2, h3 { margin: 0 0 10px; font-size: 16px; }
+  .muted { color: #8b93a7; font-size: 13px; }
+  input, select, textarea { background: #0e1117; color: #e6e9ef; border: 1px solid #2d3446; border-radius: 8px; padding: 8px 10px; font: inherit; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { background: #33405a; color: #93a0b8; cursor: default; }
+  button.secondary { background: #2b3446; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .ok { color: #4ade80; }
+  .err { color: #f87171; }
+  .warn { color: #fbbf24; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 6px 8px; border-bottom: 1px solid #242b3a; text-align: left; font-size: 14px; vertical-align: top; }
+  th { color: #8b93a7; font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  #q-text { white-space: pre-wrap; font-size: 16px; margin: 8px 0; }
+  .answer-line { margin-top: 6px; }
+  #flash { white-space: pre-wrap; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #232b3b; font-size: 12.5px; color: #b9c2d6; }
+  label.chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  label.chk input { width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+<header>Димаджинариум <span class="sub">админка ведущего</span></header>
+<main>
+  <section id="token-box" class="card" hidden>
+    <h2>Токен админа</h2>
+    <div class="row">
+      <input id="token-input" placeholder="ADMIN_TOKEN" style="flex:1; min-width:220px">
+      <button id="token-save">Войти</button>
+    </div>
+    <div id="token-error" class="err"></div>
+  </section>
+
+  <section id="app" hidden style="display:grid; gap:14px">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div id="game-line"><b>Статус:</b> <span id="status-text"></span></div>
+          <div class="muted" id="game-sub"></div>
+        </div>
+        <div class="row">
+          <label class="muted">Режим:
+            <select id="mode-select" style="margin-left:4px">
+              <option value="normal">normal (автору k)</option>
+              <option value="hardcore">hardcore (автору answering−k)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="start-box" style="margin-top:10px">
+        <button id="start-btn" disabled>Стартовать игру</button>
+        <span id="start-hint" class="muted"></span>
+      </div>
+      <div id="flash" class="ok" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" id="lobby-box">
+      <h3>Команды и пакеты</h3>
+      <table>
+        <thead><tr><th>#</th><th>Команда</th><th>Пакет</th><th>Формат</th><th>Предупреждения</th></tr></thead>
+        <tbody id="teams-body"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="question-box" hidden>
+      <div id="q-head" class="muted"></div>
+      <div id="q-text"></div>
+      <div class="answer-line"><b>Ответ:</b> <span id="q-answer"></span></div>
+      <div class="answer-line muted" id="q-accepted"></div>
+      <details style="margin-top:8px"><summary class="muted">Комментарий / источники</summary><div id="q-comment" style="white-space:pre-wrap; margin-top:6px"></div></details>
+
+      <h3 style="margin-top:16px">Ответы команд</h3>
+      <table>
+        <thead><tr><th>Команда</th><th>Ответ</th><th>Авто</th><th>Засчитать?</th></tr></thead>
+        <tbody id="subs-body"></tbody>
+      </table>
+      <div class="row" style="margin-top:10px">
+        <button id="finalize-btn">Зафиксировать вопрос и начислить очки</button>
+        <span class="muted">Поправки чекбоксами → «Зафиксировать»; далее следующий вопрос</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Лидерборд</h3>
+      <table>
+        <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
+        <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  const LS_TOKEN = 'dim_admin_token';
+  const $ = (id) => document.getElementById(id);
+  let token = localStorage.getItem(LS_TOKEN) || '';
+  let overrides = {};
+  let overridesFor = '';
+  let lastQuestionId = null;
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  void esc; // экранирование обязательно для всего, что попадает в innerHTML (данные команд/вопросов)
+
+  async function api(path, { method = 'GET', body } = {}) {
+    const headers = { 'content-type': 'application/json', 'x-admin-token': token };
+    const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    let data = null;
+    try { data = await res.json(); } catch { data = { ok: false, error: 'ответ сервера не JSON' }; }
+    return { status: res.status, data };
+  }
+
+  function showTokenBox(msg = '') {
+    $('token-box').hidden = false;
+    $('app').hidden = true;
+    $('token-error').textContent = msg;
+  }
+
+  $('token-save').addEventListener('click', () => {
+    token = $('token-input').value.trim();
+    localStorage.setItem(LS_TOKEN, token);
+    $('token-error').textContent = '';
+    poll();
+  });
+
+  $('mode-select').addEventListener('change', async () => {
+    const { data } = await api('/api/admin/settings', { method: 'POST', body: { scoringMode: $('mode-select').value } });
+    if (!data.ok) $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`;
+    else $('flash').textContent = `Режим: ${data.scoringMode}`;
+    poll();
+  });
+
+  $('start-btn').addEventListener('click', async () => {
+    const mode = $('mode-select').value;
+    const { data } = await api('/api/admin/start', { method: 'POST', body: { mode } });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    $('flash').textContent = `Игра началась: ${data.game.teamCount} команд, режим ${data.game.scoringMode}`;
+    poll();
+  });
+
+  $('finalize-btn').addEventListener('click', async () => {
+    const body = {};
+    const sendOverrides = {};
+    for (const [teamId, val] of Object.entries(overrides)) {
+      if (val.changed) sendOverrides[teamId] = val.correct;
+    }
+    if (Object.keys(sendOverrides).length) body.overrides = sendOverrides;
+    const { data } = await api('/api/admin/finalize', { method: 'POST', body });
+    if (!data.ok) { $('flash').innerHTML = `<span class="err">❌ ${esc(data.error)}</span>`; return; }
+    const awardsText = data.awards.length
+      ? data.awards.map((a) => `${a.role === 'author' ? 'автору' : 'верной'} +${a.points}`).join(', ')
+      : 'очков никому (k=0 или k=answering)';
+    $('flash').textContent = `Вопрос закрыт: k=${data.k} из ${data.answering}; ${awardsText}.` + (data.finished ? ' Игра завершена!' : '');
+    overrides = {};
+    poll();
+  });
+
+  function renderState(st) {
+    $('token-box').hidden = true;
+    $('app').hidden = false;
+    const g = st.game;
+    $('status-text').textContent = { questions: 'лобби (сбор пакетов)', playing: 'идёт игра', finished: 'игра завершена' }[g.status] || g.status;
+    $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` + (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}` : '');
+    $('mode-select').value = g.scoringMode;
+    $('mode-select').disabled = g.status !== 'questions';
+
+    // лобби
+    $('lobby-box').hidden = g.status !== 'questions';
+    $('start-box').hidden = g.status !== 'questions';
+    $('start-btn').disabled = !st.canStart;
+    $('start-hint').textContent = st.startHint || (st.canStart ? 'все пакеты на месте — можно стартовать' : '');
+    $('teams-body').innerHTML = st.teams.map((t, i) => {
+      const pkg = t.submitted ? `<span class="ok">✅ ${t.questionsCount}/6</span>` : `<span class="warn">${t.questionsCount}/6</span>`;
+      const warns = (t.warnings || []).length ? t.warnings.map((w) => `⚠️ ${esc(w)}`).join('<br>') : '';
+      return `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${warns}</td></tr>`;
+    }).join('');
+
+    // вопрос
+    const q = st.question;
+    if (!q || g.status === 'finished' && q.finalized) {
+      $('question-box').hidden = true;
+    } else if (q) {
+      $('question-box').hidden = false;
+      $('q-head').textContent = `Раунд ${q.round} · слот ${q.slot + 1} · вопрос ${q.number} из ${q.total} · автор: ${q.authorName}`;
+      $('q-text').textContent = q.text;
+      $('q-answer').textContent = q.answer;
+      $('q-accepted').textContent = q.accepted_answers ? `Зачёт: ${q.accepted_answers}` : '';
+      $('q-comment').textContent = q.commentary || '—';
+
+      if (q.id !== lastQuestionId) {
+        lastQuestionId = q.id;
+        overridesFor = String(q.id);
+        overrides = {};
+      }
+      $('subs-body').innerHTML = q.submissions.map((s) => {
+        const ov = overrides[s.teamId];
+        const checked = ov ? ov.correct : s.autoCorrect;
+        const auto = s.autoCorrect ? '<span class="ok">✓</span>' : '<span class="err">✗</span>';
+        const label = s.submitted ? esc(s.answer || '') : '<span class="muted">— не ответили —</span>';
+        return `<tr data-team="${s.teamId}">
+          <td>${esc(s.teamName)}</td>
+          <td>${label}</td>
+          <td>${auto}</td>
+          <td><label class="chk"><input type="checkbox" data-team="${s.teamId}" ${checked ? 'checked' : ''} ${q.finalized ? 'disabled' : ''}> засчитать</label></td>
+        </tr>`;
+      }).join('');
+      for (const cb of $('subs-body').querySelectorAll('input[type=checkbox]')) {
+        cb.addEventListener('change', () => {
+          const teamId = cb.dataset.team;
+          const row = q.submissions.find((s) => String(s.teamId) === String(teamId));
+          overrides[teamId] = { correct: cb.checked, changed: cb.checked !== row.autoCorrect };
+          if (!overrides[teamId].changed) delete overrides[teamId];
+        });
+      }
+      $('finalize-btn').disabled = q.finalized;
+      $('finalize-btn').textContent = q.finalized ? 'Вопрос уже зафиксирован' : 'Зафиксировать вопрос и начислить очки';
+    }
+
+    // лидерборд
+    $('leaderboard').innerHTML = st.leaderboard
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${esc(row.name)}</td><td style="text-align:right">${row.points}</td></tr>`)
+      .join('');
+  }
+
+  async function poll() {
+    if (!token) { showTokenBox(''); return; }
+    try {
+      const { status, data } = await api('/api/admin/state');
+      if (status === 401) { localStorage.removeItem(LS_TOKEN); token = ''; showTokenBox('Неверный токен админа'); return; }
+      if (!data.ok) { $('game-sub').textContent = `Ошибка: ${data.error}`; return; }
+      renderState(data);
+    } catch (e) {
+      $('game-sub').textContent = `Нет связи с сервером: ${e.message}`;
+    }
+  }
+
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  if (fromUrl) { token = fromUrl; localStorage.setItem(LS_TOKEN, token); history.replaceState(null, '', '/admin'); }
+  if (token) poll(); else showTokenBox('');
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>
