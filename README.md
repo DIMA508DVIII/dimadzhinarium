@@ -20,7 +20,8 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive`, `packages`, `questions` (accepted/rejected, finalized_at, media_file/media_mime/media_kind), `submissions` (+is_pass — ПАС), `score_events`, `v_team_totals` |
 | `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
-| `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
+| `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`); вызывает `bank_check` |
+| `src/bank_check.mjs` | дубли против банка LQUIZ (точные / похожие: шинглы, Жаккар, вложенность) и эвристика сложности 1…5 |
 | `src/docx_parse.mjs` | разбор DOCX (порт из движка LQUIZ, без зависимостей) |
 | `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
 | `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд, картинки-раздатки (DOCX/JSON → media-каталог), `submitAnswer(…, {pass})` |
@@ -29,12 +30,12 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 61 тест `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, HTTP-сервер, HTML-скрипты, миграция БД) |
+| `test/*.test.mjs` | 66 тестов `node:test` (scoring, answer_clean, валидатор + банк/сложность, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, HTTP-сервер, HTML-скрипты, миграция БД) |
 
 Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
 
 ```bash
-npm test                   # node --test test/*.test.mjs — 61 тест
+npm test                   # node --test test/*.test.mjs — 66 тестов
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
 npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_TG × 6 через HTTP (нужен банк LQUIZ)
@@ -57,7 +58,8 @@ npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_
 npm run server                       # node src/server.mjs [dbPath] [port]; по умолчанию ./dimadzhinarium.db и :3010
 ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 # env: QUESTION_TIME_MS (по умолчанию 60000), REVEAL_MS (8000), ADMIN_TOKEN, HOST, DIM_DB,
-#      DIM_MEDIA_DIR (каталог картинок-раздаток; по умолчанию <папка БД>/media)
+#      DIM_MEDIA_DIR (каталог картинок-раздаток; по умолчанию <папка БД>/media),
+#      DIM_BANK_DB (банк LQUIZ для проверки дублей; по умолчанию ../improved/hermes_chgk.db)
 ```
 
 - **Команда**: открывает `http://<host>:<port>/` → вводит название → вставляет JSON пакета в поле или
@@ -115,11 +117,27 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 # → 36 вопросов, k 1..4, статус finished, сумма очков сходится (270 == 270)
 ```
 
+## Валидатор: дубли против банка и сложность
+
+`node src/validate_questions.mjs [--bank <файл> | --no-bank] data/questions.sample.json` (или `npm run validate`).
+
+- **Дубли против банка LQUIZ** — если банк доступен (`DIM_BANK_DB` или `../improved/hermes_chgk.db`;
+  в standalone-репозитории файла нет → проверка пропускается): точное совпадение текста (регистр,
+  ё→е, пунктуация) и похожие вопросы (шинглы слов: Жаккар ≥ 0.8 или вложенность ≥ 0.85) →
+  предупреждения `Q2: точный дубль вопроса из банка…` / `Q3: похож на вопрос банка…`.
+- **Сложность 1…5** (эвристика, без модели): база 3.2 + длина текста, раздатка/медиа,
+  дуплет/блиц/«вопрос от…», замены/анаграммы, ИКС/ОН, латиница, число вариантов зачёта, длина
+  ответа; подписи: лёгкий / средний / сложный / очень сложный. В админке — колонка «Сложность»
+  и число дублей, в клиенте — «сложность ≈ X/5»; предупреждения: «пакет простой» (< 2.6),
+  «пакет сложный» (≥ 4.2), отдельные очень лёгкие/сложные вопросы.
+- В сервере валидатор работает при приёме пакета (`POST /api/team/package` → `warnings`,
+  `difficulty`, `duplicates`); банк грузится один раз при старте (`DIM_BANK_DB`).
+
 ## Что пока не реализовано
 
 - Ботовые команды в лобби: колонка `teams.is_bot` есть, интерфейса/API добавления бота нет.
-- Офлайн-валидатор ботом (формат/дубли/сложность через RAG) — есть только прогон
-  `tools/simulate_game.mjs` и валидатор `src/validate_questions.mjs`.
+- LLM/RAG-проверка однозначности вопросов и сложности моделью — сейчас эвристика сложности
+  и проверка дублей против банка (`src/bank_check.mjs`), без вызова модели.
 - Комнаты (несколько параллельных игр на одном сервере): одна игра (`games.id = 'main'`) на БД.
 - Реалтайм-транспорт: клиент и админка опрашивают состояние раз в 0.5 с (без WebSocket).
 

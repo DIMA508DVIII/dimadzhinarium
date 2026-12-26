@@ -276,7 +276,10 @@
     const { data } = await api('/api/team/package', { method: 'POST', body });
     $('pkg-busy').textContent = '';
     if (data.ok) {
-      $('pkg-result').innerHTML = `<div class="ok">✅ Пакет принят: ${data.questionsCount} вопрос(ов) (${esc(data.format)})</div>` + renderWarnings(data.warnings);
+      const diffNote = data.difficulty
+        ? ` · сложность ≈ ${data.difficulty.average}/5 (${data.difficulty.label})`
+        : '';
+      $('pkg-result').innerHTML = `<div class="ok">✅ Пакет принят: ${data.questionsCount} вопрос(ов) (${esc(data.format)})${esc(diffNote)}</div>` + renderWarnings(data.warnings);
       poll();
     } else {
       renderError($('pkg-result'), data);
@@ -408,7 +411,10 @@
       $('lobby-line').textContent = `Вы в лобби. Пакеты прислали: ${submittedCount} из ${st.teams.length} команд. Ждём старта от ведущего.`;
       if (st.package.submitted) {
         const fileNote = st.package.filename ? ` · ${st.package.filename}` : '';
-        $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}</div>` + renderWarnings(st.package.warnings);
+        const diffNote = st.package.difficulty
+          ? ` · сложность ≈ ${st.package.difficulty.average}/5 (${st.package.difficulty.label})`
+          : '';
+        $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}${esc(diffNote)}</div>` + renderWarnings(st.package.warnings);
       } else {
         $('pkg-status').innerHTML = '<div class="warn">Пакет ещё не прислан</div>';
       }

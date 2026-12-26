@@ -4,6 +4,7 @@ import { deflateRawSync } from 'node:zlib';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/server.mjs';
 
 // ---- минимальный ZIP/DOCX-писатель (как в improved/scripts/test_docx_parse.mjs) ----
@@ -113,7 +114,7 @@ function makeQuestions(teamName) {
 }
 
 async function startTestApp(extra = {}) {
-  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token', ...extra });
+  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token', bankPath: null, ...extra });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   return { ...app, base, close: () => app.dispose() };
@@ -589,5 +590,65 @@ test('HTTP: медиа из DOCX/JSON, /media/<file> и ПАС', async () => {
   } finally {
     app.close();
     rmSync(mediaDir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP: валидатор — дубли против банка и сложность в админке/клиенте', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dim-srv-bank-'));
+  const bankPath = join(dir, 'bank.db');
+  const bdb = new DatabaseSync(bankPath);
+  bdb.exec(
+    'CREATE TABLE question_bank (question_key TEXT PRIMARY KEY, question_text TEXT, answer TEXT, package_id TEXT)'
+  );
+  bdb.prepare('INSERT INTO question_bank VALUES (?, ?, ?, ?)').run(
+    'K1',
+    'Этот город стоит на реке Преголе и был основан в 1255 году. Назовите город.',
+    'Калининград',
+    'KRUG_SET'
+  );
+  bdb.close();
+  const app = await startTestApp({ bankPath });
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    const joined = [];
+    for (const name of ['Альфа', 'Бета', 'Гамма']) {
+      joined.push((await call(app.base, '/api/join', { method: 'POST', body: { name } })).data);
+    }
+    // Альфа: пакет с точным дублем вопроса банка
+    const qs = makeQuestions('Альфа');
+    qs[0] = {
+      text: 'Этот город стоит на реке Преголе и был основан в 1255 году. Назовите город.',
+      answer: 'Калининград',
+    };
+    let r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[0].token },
+      body: { format: 'json', json: JSON.stringify({ questions: qs }) },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.duplicates.length, 1);
+    assert.ok(r.data.difficulty && r.data.difficulty.average >= 1);
+    assert.ok(r.data.warnings.some((w) => /Q1: точный дубль вопроса из банка/.test(w)), r.data.warnings.join('; '));
+    // остальные — обычные пакеты
+    for (const j of [joined[1], joined[2]]) {
+      r = await call(app.base, '/api/team/package', {
+        method: 'POST',
+        headers: { 'x-team-token': j.token },
+        body: { format: 'json', json: JSON.stringify({ questions: makeQuestions(j.team.name) }) },
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.data.duplicates.length, 0);
+    }
+    const st = await call(app.base, '/api/admin/state', { headers: admin });
+    const alfa = st.data.teams.find((t) => t.name === 'Альфа');
+    assert.equal(alfa.duplicates, 1);
+    assert.ok(alfa.difficulty && alfa.difficulty.average > 0 && alfa.difficulty.label);
+    assert.ok(alfa.warnings.some((w) => /точный дубль/.test(w)));
+    const ts = await call(app.base, '/api/team/state', { headers: { 'x-team-token': joined[0].token } });
+    assert.equal(ts.data.package.duplicates, 1);
+    assert.ok(ts.data.package.difficulty.average > 0);
+  } finally {
+    app.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

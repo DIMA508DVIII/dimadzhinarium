@@ -30,7 +30,7 @@
 //
 //  Запуск: node src/server.mjs [dbPath] [port]
 //  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB,
-//       QUESTION_TIME_MS (60000), REVEAL_MS (8000)
+//       QUESTION_TIME_MS (60000), REVEAL_MS (8000), DIM_MEDIA_DIR, DIM_BANK_DB
 // ===================================================================
 import { createServer as createHttpServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -61,6 +61,7 @@ import {
   DEFAULT_QUESTION_TIME_MS,
   DEFAULT_REVEAL_MS,
 } from './game.mjs';
+import { loadBank } from './bank_check.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 8 * 1024 * 1024; // 8 МБ (DOCX в base64)
@@ -115,9 +116,15 @@ export function createApp({
   revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS,
   // каталог картинок-раздаток: DIM_MEDIA_DIR или <папка БД>/media (для ':memory:' — null)
   mediaDir = process.env.DIM_MEDIA_DIR || (dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'media')),
+  // банк LQUIZ для проверки дублей и сложности: DIM_BANK_DB или ../improved/hermes_chgk.db
+  // (если файла нет — дубли пропускаются, сложность считается эвристикой); null — не проверять
+  bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db'),
 } = {}) {
   const db = openDb(dbPath);
   ensureGame(db, { questionTimeMs, revealMs });
+  const bank = bankPath
+    ? loadBank(bankPath)
+    : { available: false, path: null, count: 0, entries: [], byNorm: new Map() };
   const pages = {};
   if (serveStatic) {
     pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
@@ -252,7 +259,7 @@ export function createApp({
       }
       if (method === 'POST' && path === '/api/team/package') {
         const body = await readJson(req);
-        const result = submitPackage(db, teamToken(req, url), body, { mediaDir });
+        const result = submitPackage(db, teamToken(req, url), body, { mediaDir, bank });
         sendJson(res, 200, { ok: true, ...result });
         return;
       }
@@ -373,7 +380,7 @@ export function createApp({
     }
   }
 
-  return { server, db, adminToken, mediaDir, dispose };
+  return { server, db, adminToken, mediaDir, bank, dispose };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -384,7 +391,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const adminToken = envToken || randomBytes(6).toString('hex');
   const questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS;
   const revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS;
-  const { server, mediaDir } = createApp({ dbPath, adminToken, questionTimeMs, revealMs });
+  const bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db');
+  const { server, mediaDir, bank } = createApp({ dbPath, adminToken, questionTimeMs, revealMs, bankPath });
   server.listen(port, host, () => {
     console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
     console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
@@ -396,5 +404,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     );
     console.log(`БД: ${dbPath}`);
     console.log(`Медиа: ${mediaDir || '— (картинки не сохраняются)'}`);
+    console.log(
+      bank.available
+        ? `Банк LQUIZ: ${bank.count} вопросов (${bank.path}) — дубли проверяются`
+        : `Банк LQUIZ не найден (${bankPath}) — дубли не проверяются`
+    );
   });
 }

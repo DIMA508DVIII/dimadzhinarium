@@ -132,6 +132,9 @@
 **ПАС.** Команда может нажать «ПАС» — ответ не засчитывается (как неверный), но можно передумать
 и отправить ответ до конца времени на вопрос.
 
-Проверка пакета: `node src/validate_questions.mjs <package.json>`.
-Правила проверки — `src/validate_questions.mjs`, тесты — `test/validate_questions.test.mjs`,
+Проверка пакета: `node src/validate_questions.mjs <package.json>` (при наличии банка LQUIZ —
+`--bank <файл>` или `DIM_BANK_DB`). Валидатор предупреждает о совпадениях с банком вопросов
+LQUIZ и оценивает сложность пакета (эвристика 1…5): слишком простой/сложный пакет — предупреждение.
+Правила проверки — `src/validate_questions.mjs`, банк/сложность — `src/bank_check.mjs`,
+тесты — `test/validate_questions.test.mjs`, `test/bank_check.test.mjs`,
 зачёт — `test/answer_clean.test.mjs`.

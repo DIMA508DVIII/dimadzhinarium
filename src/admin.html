@@ -96,7 +96,7 @@
     <div class="card" id="lobby-box">
       <h3>Команды и пакеты</h3>
       <table>
-        <thead><tr><th>#</th><th>Команда</th><th>Пакет</th><th>Формат</th><th>Предупреждения</th></tr></thead>
+        <thead><tr><th>#</th><th>Команда</th><th>Пакет</th><th>Формат</th><th>Сложность</th><th>Предупреждения</th></tr></thead>
         <tbody id="teams-body"></tbody>
       </table>
     </div>
@@ -353,7 +353,11 @@
     $('teams-body').innerHTML = st.teams.map((t, i) => {
       const pkg = t.submitted ? `<span class="ok">✅ ${t.questionsCount}/6</span>` : `<span class="warn">${t.questionsCount}/6</span>`;
       const warns = (t.warnings || []).length ? t.warnings.map((w) => `⚠️ ${esc(w)}`).join('<br>') : '';
-      return `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${warns}</td></tr>`;
+      const diff = t.difficulty
+        ? `${t.difficulty.average}/5 · ${esc(t.difficulty.label)}` +
+          (t.duplicates ? `<br><span class="warn">дублей в банке: ${t.duplicates}</span>` : '')
+        : '—';
+      return `<tr><td>${i + 1}</td><td>${esc(t.name)}</td><td>${pkg}</td><td class="muted">${esc(t.format || '—')}</td><td class="muted">${diff}</td><td class="muted">${warns}</td></tr>`;
     }).join('');
 
     // лидерборд (рендерим всегда — в т.ч. после финиша и при открытии админки задним числом)

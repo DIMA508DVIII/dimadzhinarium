@@ -282,7 +282,7 @@ function jsonImageOf(q, warnings, idx) {
   return null;
 }
 
-function preparePackage(team, input, { mediaDir = null } = {}) {
+function preparePackage(team, input, { mediaDir = null, bank = null } = {}) {
   const format = String(input?.format ?? '').toLowerCase();
   let questions;
   let warnings = [];
@@ -315,10 +315,10 @@ function preparePackage(team, input, { mediaDir = null } = {}) {
       `нужно ровно ${QUESTIONS_PER_TEAM} вопросов, получено ${questions.length}`
     );
   }
-  const { errors, warnings: validatorWarnings } = validatePackage({
-    team: team.name,
-    questions,
-  });
+  const { errors, warnings: validatorWarnings, difficulty, duplicates } = validatePackage(
+    { team: team.name, questions },
+    { bank }
+  );
   warnings.push(...validatorWarnings);
   if (errors.length) {
     throw new GameError('пакет не прошёл проверку', { details: { errors, warnings } });
@@ -338,7 +338,7 @@ function preparePackage(team, input, { mediaDir = null } = {}) {
     }
     return norm;
   });
-  return { format, questions: normalized, warnings, payload, filename };
+  return { format, questions: normalized, warnings, payload, filename, difficulty, duplicates };
 }
 
 /** Принять пакет вопросов от команды (до старта игры). Повторная отправка заменяет пакет. */
@@ -381,6 +381,10 @@ export function submitPackage(db, token, input, opts = {}) {
       warnings: prep.warnings,
       questionsCount: prep.questions.length,
       filename: prep.filename,
+      difficulty: prep.difficulty
+        ? { average: prep.difficulty.average, label: prep.difficulty.label }
+        : null,
+      duplicates: prep.duplicates ? prep.duplicates.length : 0,
     });
     db.prepare(
       `INSERT INTO packages (team_id, format, payload, meta, submitted_at)
@@ -399,6 +403,10 @@ export function submitPackage(db, token, input, opts = {}) {
     warnings: prep.warnings,
     format: prep.format,
     mediaCount: prep.questions.filter((q) => q.media_file).length,
+    difficulty: prep.difficulty
+      ? { average: prep.difficulty.average, label: prep.difficulty.label }
+      : null,
+    duplicates: prep.duplicates ?? [],
   };
 }
 
@@ -973,6 +981,8 @@ export function teamState(db, token) {
           questionsCount: meta?.questionsCount ?? 0,
           warnings: meta?.warnings ?? [],
           filename: meta?.filename ?? null,
+          difficulty: meta?.difficulty ?? null,
+          duplicates: meta?.duplicates ?? 0,
           submittedAt: pkg.submitted_at,
         }
       : { submitted: false },
@@ -1084,6 +1094,8 @@ export function adminState(db) {
       questionsCount: t.questions_count,
       format: t.format ?? null,
       warnings: t.meta ? safeJson(t.meta)?.warnings ?? [] : [],
+      difficulty: t.meta ? safeJson(t.meta)?.difficulty ?? null : null,
+      duplicates: t.meta ? safeJson(t.meta)?.duplicates ?? 0 : 0,
       submittedAt: t.package_submitted_at ?? null,
     })),
     canStart:
