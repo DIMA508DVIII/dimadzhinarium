@@ -212,7 +212,7 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 Без банка работают `npm test`, `npm run validate` и `npm run server`.
 
 6 ботов, каждый берёт 6 вопросов из своей колоды банка (по умолчанию
-`BALKAN_2, BELARUS_MIRROR, BINGO_TG, KRUG_SET, MC_SET, MOROSHKA`;
+`***, ***, BINGO_TG, ***, ***, ***`;
 `--packages` задаёт список), играют 6 раундов по правилу «в раунде r слот i — вопрос №r
 команды i»; на вопрос отвечают остальные 5 ботов; очки — `normal` и `hardcore` сразу,
 зачёт — `isAcceptedAnswer`. Медиа-вопросы (картинки/ссылки/`needs_media=1`) и вопросы,
@@ -225,14 +225,14 @@ node tools/simulate_game.mjs --answerer llm --model qwen38-2b \
 node tools/simulate_game.mjs --answerer llm-free --model qwen38-2b \
   --base-url http://127.0.0.1:18082/v1    # LLM отвечает свободно, без вариантов; ответ — зачётом LQUIZ
 node tools/simulate_game.mjs --answerer llm --facts /путь/facts_for_bank.json
-node tools/simulate_game.mjs --packages MOROSHKA,KRUG_SET,BINGO_TG,BALKAN_2,MC_SET,SBR_4 --db /tmp/dim.db
+node tools/simulate_game.mjs --packages ***,***,BINGO_TG,***,***,*** --db /tmp/dim.db
 ```
 
 Результаты свободного ответа (`llm-free`, те же 36 вопросов): qwen38-2b — 135 ответов / 45 ПАС,
 k=0 на всех 36 (0 очков всем); с фактами — k0:32, k5:4; ornith9 (GPU) — 105 ответов / 75 ПАС,
 k=0 на всех 36; с фактами — k0:32, k5:4. На Basalt (Qwen4-35B-A3B STQ 2.750bpw, 12 ГБ, GPU):
 143 ответа / 37 ПАС, 24.2 с (134 мс), k=0 на всех 36; с фактами — 174 ответа / 6 ПАС, 32.1 с,
-k0:26, k4:1, k5:9 (лидер — Беларускае люстэрка, 4 normal / 1 hardcore). Вывод: без вариантов даже
+k0:26, k4:1, k5:9 (лидер — ***, 4 normal / 1 hardcore). Вывод: без вариантов даже
 35B-модель вопросы ЧГК не тянет — выбор из 4 вариантов (или каскад с фактами) даёт основную опору.
 
 Одну и ту же колоду можно указать несколько раз — N команд делят её вопросы без пересечений
