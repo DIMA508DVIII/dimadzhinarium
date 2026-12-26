@@ -90,3 +90,32 @@ test('buildTeamOptions: верный вариант + 3 дистрактора, 
   assert.ok(opts.includes('Калининград'));
   assert.equal(new Set(opts).size, 4);
 });
+
+test('sim: llm-free — свободный ответ засчитывается по зачёту LQUIZ', async () => {
+  const teams = mkTeams(3, 1);
+  teams[0].questions[0] = {
+    text: 'Кто написал «Евгения Онегина»?',
+    answer: 'Пушкин',
+    accepted_answers: 'Пушкин; Александр Сергеевич Пушкин',
+    rejected_answers: null,
+  };
+  const res = await simulateGame({
+    teams,
+    rounds: 1,
+    seed: 1,
+    answerer: 'llm-free',
+    askFree: async () => ({ text: 'Александр Сергеевич Пушкин', raw: '', ms: 1 }),
+  });
+  assert.equal(res.rows[0].k, 2); // оба отвечающих дали верный ответ (k = answering → 0 очков)
+  assert.equal(res.rows[0].awards.normal.length, 0);
+
+  const pass = await simulateGame({
+    teams,
+    rounds: 1,
+    seed: 1,
+    answerer: 'llm-free',
+    askFree: async () => ({ text: null, raw: 'ПАС', ms: 1 }),
+  });
+  assert.ok(pass.rows.every((r) => r.k === 0));
+  assert.ok(Object.values(pass.totals.normal).every((p) => p === 0));
+});

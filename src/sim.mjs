@@ -7,6 +7,8 @@
 //    • answerFn(...) → строка ответа или null — свой сценарий (тесты);
 //    • answerer='llm' + ask(question, options, facts) → {index} — LLM
 //      выбирает вариант из 4 (верный + 3 дистрактора);
+//    • answerer='llm-free' + askFree(question, facts) → {text} — LLM отвечает
+//      свободно, без вариантов; ответ проверяется зачётом isAcceptedAnswer;
 //    • answerer='synthetic' — «правильно» с вероятностью p (без модели).
 //  Засчитывание ответа — isAcceptedAnswer (зачёт как в LQUIZ).
 // ===================================================================
@@ -90,10 +92,11 @@ export function buildTeamOptions(question, pool, rnd) {
  * @param {Array<{team:string, questions:Array<object>}>} opts.teams команды по порядку (позиция = индекс)
  * @param {number} [opts.rounds=6] вопросов от каждой команды
  * @param {number} [opts.seed=7]
- * @param {'synthetic'|'llm'} [opts.answerer='synthetic']
+ * @param {'synthetic'|'llm'|'llm-free'} [opts.answerer='synthetic']
  * @param {number} [opts.p=0.5] вероятность верного ответа для synthetic
  * @param {Function} [opts.answerFn] ({teamIndex, round, slot, question, options, rnd}) → ответ|null
  * @param {Function} [opts.ask] async (questionText, options, facts) → {index, raw, ms}
+ * @param {Function} [opts.askFree] async (questionText, facts) → {text, raw, ms} — свободный ответ
  * @param {object} [opts.factsMap] {normText(вопрос): [факты]}
  * @returns {Promise<{answering:number, rows:Array, totals:object, kDist:number[]}>}
  */
@@ -106,6 +109,7 @@ export async function simulateGame(opts) {
     p = 0.5,
     answerFn = null,
     ask = null,
+    askFree = null,
     factsMap = null,
   } = opts;
   const n = teams.length;
@@ -137,6 +141,10 @@ export async function simulateGame(opts) {
           const res = await ask(question.text, options, factsMap ? factsMap[normText(question.text)] : null);
           raw = res?.raw ?? '';
           answerText = res && Number.isInteger(res.index) && res.index >= 0 ? options[res.index] : null;
+        } else if (answerer === 'llm-free' && askFree) {
+          const res = await askFree(question.text, factsMap ? factsMap[normText(question.text)] : null);
+          raw = res?.raw ?? '';
+          answerText = res && res.text ? res.text : null;
         } else {
           const correctMain = mainAnswerFrom(question.answer) || String(question.answer ?? '').trim();
           if (rnd() < p) {

@@ -42,6 +42,11 @@ const SYSTEM_PROMPT =
   'Отвечай строго одной латинской буквой — без слов, пояснений и знаков препинания. ' +
   'Если ни один вариант не подходит — ответь ПАС.';
 
+const SYSTEM_PROMPT_FREE =
+  'Ты игрок команды на турнире «Что? Где? Когда?» (спортивное ЧГК). ' +
+  'Отвечай коротко: только сам ответ, без пояснений и без кавычек. ' +
+  'Если не знаешь — напиши ПАС.';
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -171,6 +176,60 @@ function makeAsk({ baseUrl, model, apiKey, timeout, factsCount }) {
   return ask;
 }
 
+function makeAskFree({ baseUrl, model, apiKey, timeout }) {
+  const stats = { calls: 0, ok: 0, passed: 0, errors: 0, ms: [] };
+  const askFree = async (questionText, facts) => {
+    const evidence =
+      facts && facts.length
+        ? `\nСправочные факты (могут быть не про этот вопрос):\n${facts.map((f) => `- ${f}`).join('\n')}\n`
+        : '';
+    const user =
+      `Вопрос турнира «Что? Где? Когда?»:\n${questionText}\n${evidence}\n` +
+      'Дай ответ: одна строка, только сам ответ, без пояснений и кавычек. Если не знаешь — напиши ПАС.';
+    const started = Date.now();
+    stats.calls += 1;
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          temperature: 0,
+          max_tokens: 32,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT_FREE },
+            { role: 'user', content: user },
+          ],
+        }),
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const raw = String(data.choices?.[0]?.message?.content ?? '');
+      const ms = Date.now() - started;
+      stats.ms.push(ms);
+      const text = raw
+        .replace(/^\s*(?:ответ|answer)\s*[:\-]\s*/i, '')
+        .replace(/^[«"'`]+|[»"'`]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!text || /^(пас|pass|не знаю|неизвестно|затрудняюсь)/i.test(text)) {
+        stats.passed += 1;
+        return { text: null, raw, ms };
+      }
+      stats.ok += 1;
+      return { text, raw, ms };
+    } catch (error) {
+      stats.errors += 1;
+      return { text: null, raw: `ERR ${error.message}`, ms: Date.now() - started };
+    }
+  };
+  askFree.stats = stats;
+  return askFree;
+}
+
 function writeDb(dbPath, { teams, rows, mode }) {
   const db = new DatabaseSync(dbPath);
   db.exec(readFileSync(SCHEMA, 'utf8'));
@@ -250,21 +309,31 @@ async function main() {
   console.log('=== Димаджинариум: тест ботами ===');
   console.log(`колоды: ${packages.join(', ')}`);
   console.log(`команд: ${teams.length}, раундов: ${rounds}, вопросов: ${teams.length * rounds}`);
-  console.log(`ответчик: ${answerer === 'llm' ? `llm ${args.model || 'qwen38-2b'} @ ${args['base-url'] || 'http://127.0.0.1:18082/v1'}` : `synthetic p=${p}`} (seed=${seed})`);
-  if (answerer === 'llm') {
+  const llmLabel =
+    answerer === 'llm' || answerer === 'llm-free'
+      ? `llm${answerer === 'llm-free' ? '-free' : ''} ${args.model || 'qwen38-2b'} @ ${args['base-url'] || 'http://127.0.0.1:18082/v1'}`
+      : `synthetic p=${p}`;
+  console.log(`ответчик: ${llmLabel} (seed=${seed})`);
+  if (answerer === 'llm' || answerer === 'llm-free') {
+    const free = answerer === 'llm-free';
     let factsMap = null;
     if (args.facts && args.facts !== true) {
       factsMap = JSON.parse(readFileSync(args.facts, 'utf8'));
       console.log(`факты: ${Object.keys(factsMap).length} вопросов (${args.facts})`);
     }
-    const ask = makeAsk({
+    const cfg = {
       baseUrl: args['base-url'] || 'http://127.0.0.1:18082/v1',
       model: args.model || 'qwen38-2b',
       apiKey: args['api-key'] || 'local',
       timeout: Number(args['max-wait-ms'] ?? 15000),
-    });
+    };
+    const ask = free ? makeAskFree(cfg) : makeAsk(cfg);
     const started = Date.now();
-    const sim = await simulateGame({ teams, rounds, seed, answerer: 'llm', ask, factsMap });
+    const sim = await simulateGame(
+      free
+        ? { teams, rounds, seed, answerer: 'llm-free', askFree: ask, factsMap }
+        : { teams, rounds, seed, answerer: 'llm', ask, factsMap }
+    );
     const ms = Date.now() - started;
     report(sim, teams, { ask, ms });
     if (args.db && args.db !== true) {

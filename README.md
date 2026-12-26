@@ -51,10 +51,17 @@ npm run validate           # валидатор на data/questions.sample.json 
 ```bash
 npm run sim                               # синтетические ответчики (p=0.5), мгновенно
 node tools/simulate_game.mjs --answerer llm --model qwen38-2b \
-  --base-url http://127.0.0.1:18082/v1    # LLM выбирает вариант из 4 (версия + 3 дистрактора)
+  --base-url http://127.0.0.1:18082/v1    # LLM выбирает вариант из 4 (верный + 3 дистрактора)
+node tools/simulate_game.mjs --answerer llm-free --model qwen38-2b \
+  --base-url http://127.0.0.1:18082/v1    # LLM отвечает свободно, без вариантов; ответ — зачётом LQUIZ
 node tools/simulate_game.mjs --answerer llm --facts /путь/facts_for_bank.json
 node tools/simulate_game.mjs --packages MOROSHKA,KRUG_SET,BINGO_TG,BALKAN_2,MC_SET,SBR_4 --db /tmp/dim.db
 ```
+
+Результаты свободного ответа (`llm-free`, те же 36 вопросов): qwen38-2b — 135 ответов / 45 ПАС,
+k=0 на всех 36 (0 очков всем); с фактами — k0:32, k5:4; ornith9 (GPU) — 105 ответов / 75 ПАС,
+k=0 на всех 36; с фактами — k0:32, k5:4. Вывод: без вариантов малые модели (2B–9B) вопросы ЧГК
+не тянут — выбор из 4 вариантов даёт им основную опору.
 
 `--db <файл>` пишет партию в SQLite по `schema.sql` (games/teams/questions/submissions/score_events)
 и сверяет `v_team_totals` с расчётом в памяти.
