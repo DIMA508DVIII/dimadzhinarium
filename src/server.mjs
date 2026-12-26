@@ -21,6 +21,9 @@
 //    POST /api/admin/new-game           (admin) — финиш в архив + сброс лобби (или сброс лобби)
 //    GET  /api/public/state             — для экрана зала: статус, таймеры, вопрос (ответ — в reveal), лидерборд
 //    GET  /screen                       — страница для проектора (экран зала)
+//    GET  /media/<file>                 — картинка-раздатка (из DOCX или JSON, data-URI)
+//
+//  POST /api/team/answer принимает { pass: true } — явный «ПАС» команды.
 //
 //  Таймеры: время вопроса истекло → автозакрытие; показ ответа кончился →
 //  следующий вопрос (setTimeout-планировщик + ленивый processDue на каждом запросе).
@@ -32,7 +35,7 @@
 import { createServer as createHttpServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   openDb,
@@ -53,6 +56,8 @@ import {
   pauseQuestion,
   resumeQuestion,
   newGame,
+  MEDIA_FILE_RE,
+  mimeByMediaFile,
   DEFAULT_QUESTION_TIME_MS,
   DEFAULT_REVEAL_MS,
 } from './game.mjs';
@@ -108,6 +113,8 @@ export function createApp({
   serveStatic = true,
   questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS,
   revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS,
+  // каталог картинок-раздаток: DIM_MEDIA_DIR или <папка БД>/media (для ':memory:' — null)
+  mediaDir = process.env.DIM_MEDIA_DIR || (dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'media')),
 } = {}) {
   const db = openDb(dbPath);
   ensureGame(db, { questionTimeMs, revealMs });
@@ -196,6 +203,28 @@ export function createApp({
         sendPage(res, pages.screen);
         return;
       }
+      if (method === 'GET' && path.startsWith('/media/')) {
+        const name = decodeURIComponent(path.slice('/media/'.length));
+        if (!mediaDir || !MEDIA_FILE_RE.test(name) || name.includes('..')) {
+          throw new GameError('медиафайл не найден', { status: 404 });
+        }
+        const mime = mimeByMediaFile(name);
+        if (!mime) throw new GameError('медиафайл не найден', { status: 404 });
+        let data;
+        try {
+          data = readFileSync(join(mediaDir, name));
+        } catch {
+          throw new GameError('медиафайл не найден', { status: 404 });
+        }
+        res.writeHead(200, {
+          'content-type': mime,
+          'content-length': data.length,
+          'cache-control': 'public, max-age=31536000, immutable',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(data);
+        return;
+      }
       if (method === 'GET' && path === '/favicon.ico') {
         res.writeHead(204);
         res.end();
@@ -223,13 +252,13 @@ export function createApp({
       }
       if (method === 'POST' && path === '/api/team/package') {
         const body = await readJson(req);
-        const result = submitPackage(db, teamToken(req, url), body);
+        const result = submitPackage(db, teamToken(req, url), body, { mediaDir });
         sendJson(res, 200, { ok: true, ...result });
         return;
       }
       if (method === 'POST' && path === '/api/team/answer') {
         const body = await readJson(req);
-        const result = submitAnswer(db, teamToken(req, url), body.answer);
+        const result = submitAnswer(db, teamToken(req, url), body.answer, { pass: body.pass === true });
         sendJson(res, 200, { ok: true, ...result });
         return;
       }
@@ -344,7 +373,7 @@ export function createApp({
     }
   }
 
-  return { server, db, adminToken, dispose };
+  return { server, db, adminToken, mediaDir, dispose };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -355,7 +384,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const adminToken = envToken || randomBytes(6).toString('hex');
   const questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS;
   const revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS;
-  const { server } = createApp({ dbPath, adminToken, questionTimeMs, revealMs });
+  const { server, mediaDir } = createApp({ dbPath, adminToken, questionTimeMs, revealMs });
   server.listen(port, host, () => {
     console.log(`Димаджинариум: http://${host}:${port}/ — страница команды`);
     console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка`);
@@ -366,5 +395,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         '(меняется в админке до старта или env QUESTION_TIME_MS/REVEAL_MS)'
     );
     console.log(`БД: ${dbPath}`);
+    console.log(`Медиа: ${mediaDir || '— (картинки не сохраняются)'}`);
   });
 }

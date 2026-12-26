@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../src/server.mjs';
 
 // ---- минимальный ZIP/DOCX-писатель (как в improved/scripts/test_docx_parse.mjs) ----
@@ -71,6 +74,34 @@ function buildDocx(questions) {
       '<?xml version="1.0" encoding="UTF-8"?>' +
       '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
       `<w:body>${paragraphs.join('')}</w:body></w:document>`,
+  });
+}
+
+function buildDocxWithImage(questions, png) {
+  const paragraphs = [];
+  questions.forEach((q, i) => {
+    paragraphs.push(para(`Вопрос ${i + 1}. ${q.text}`));
+    if (i === 0) {
+      paragraphs.push(
+        '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill>' +
+          '<a:blip r:embed="rIdImg1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+          '</wp:inline></w:drawing></w:r></w:p>'
+      );
+    }
+    paragraphs.push(para(`Ответ: ${q.answer}`));
+  });
+  return buildZip({
+    '[Content_Types].xml': '<?xml version="1.0"?><Types/>',
+    'word/_rels/document.xml.rels':
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>' +
+      '</Relationships>',
+    'word/document.xml':
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      `<w:body>${paragraphs.join('')}</w:body></w:document>`,
+    'word/media/image1.png': png,
   });
 }
 
@@ -469,5 +500,94 @@ test('HTTP: пауза/продолжить, экран зала (/screen, publi
     assert.equal(ps.data.question, null);
   } finally {
     app.close();
+  }
+});
+
+test('HTTP: медиа из DOCX/JSON, /media/<file> и ПАС', async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'dim-http-media-'));
+  const app = await startTestApp({ mediaDir });
+  try {
+    const admin = { 'x-admin-token': 'test-admin-token' };
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const joined = [];
+    for (const name of ['Альфа', 'Бета', 'Гамма']) {
+      joined.push((await call(app.base, '/api/join', { method: 'POST', body: { name } })).data);
+    }
+    // Альфа — DOCX с картинкой в вопросе 1
+    const docx = buildDocxWithImage(makeQuestions('Альфа'), png);
+    let r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[0].token },
+      body: { format: 'docx', filename: 'a.docx', base64: docx.toString('base64') },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.mediaCount, 1);
+    // Бета — JSON с data-URI картинкой в вопросе 3
+    const qs = makeQuestions('Бета');
+    qs[2] = { ...qs[2], image: `data:image/png;base64,${png.toString('base64')}` };
+    r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[1].token },
+      body: { format: 'json', json: JSON.stringify({ questions: qs }) },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.mediaCount, 1);
+    // Гамма — без картинок
+    r = await call(app.base, '/api/team/package', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[2].token },
+      body: { format: 'json', json: JSON.stringify({ questions: makeQuestions('Гамма') }) },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.mediaCount, 0);
+
+    r = await call(app.base, '/api/admin/start', { method: 'POST', headers: admin, body: {} });
+    assert.equal(r.status, 200);
+
+    // вопрос 1 — от Альфы (DOCX, картинка)
+    let st = await call(app.base, '/api/admin/state', { headers: admin });
+    const mediaUrl = st.data.question.mediaUrl;
+    assert.match(mediaUrl, /^\/media\/q_[0-9a-f]{12}\.png$/);
+    const img = await fetch(app.base + mediaUrl);
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
+
+    // Бета нажимает ПАС, Гамма отвечает «Неверно»
+    r = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[1].token },
+      body: { pass: true },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.pass, true);
+    r = await call(app.base, '/api/team/answer', {
+      method: 'POST',
+      headers: { 'x-team-token': joined[2].token },
+      body: { answer: 'Неверно' },
+    });
+    assert.equal(r.status, 200);
+
+    st = await call(app.base, '/api/admin/state', { headers: admin });
+    const row = st.data.question.submissions.find((s) => s.teamName === 'Бета');
+    assert.equal(row.isPass, true);
+    assert.equal(row.submitted, true);
+    assert.equal(row.answer, null);
+    assert.equal(row.autoCorrect, false);
+    const ts = await call(app.base, '/api/team/state', { headers: { 'x-team-token': joined[1].token } });
+    assert.equal(ts.data.question.myPass, true);
+
+    const fin = await call(app.base, '/api/admin/finalize', { method: 'POST', headers: admin, body: {} });
+    assert.equal(fin.data.k, 0);
+
+    // обход каталога и несуществующий файл — 404
+    assert.equal((await fetch(app.base + '/media/..%2f..%2fetc%2fpasswd')).status, 404);
+    assert.equal((await fetch(app.base + '/media/q_000000000000.png')).status, 404);
+  } finally {
+    app.close();
+    rmSync(mediaDir, { recursive: true, force: true });
   }
 });

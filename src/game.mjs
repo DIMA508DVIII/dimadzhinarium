@@ -17,7 +17,9 @@
 //    новая игра: newGame() — финишировавшую партию кладёт в games_archive
 //      и сбрасывает лобби (status='questions'); лобби без партии — чистит.
 // ===================================================================
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseDocx } from './docx_parse.mjs';
 import { acceptedOf, validatePackage } from './validate_questions.mjs';
 import { isAcceptedAnswer, mainAnswerFrom } from './answer_clean.mjs';
@@ -37,6 +39,69 @@ export const ROUNDS = 6;
 export const QUESTIONS_PER_TEAM = ROUNDS;
 export const DEFAULT_QUESTION_TIME_MS = 60000; // время на ответ (как ROUND_TIME_MS в LQUIZ, но запас на ввод текста)
 export const DEFAULT_REVEAL_MS = 8000; // показ правильного ответа перед следующим вопросом
+export const MEDIA_MAX_BYTES = 5 * 1024 * 1024; // лимит одной картинки-раздатки
+export const MEDIA_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/; // имя файла в media-каталоге
+const IMAGE_EXT_BY_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+  'image/tiff': 'tif',
+};
+const MEDIA_MIME_BY_EXT = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+};
+
+/** MIME по расширению файла media-каталога (или null). */
+export function mimeByMediaFile(name) {
+  const ext = String(name ?? '').split('.').pop().toLowerCase();
+  return MEDIA_MIME_BY_EXT[ext] ?? null;
+}
+
+/** Сохранить картинку-раздатку в media-каталог (имя по sha1); вернуть {fileName, mime} или null. */
+function saveMediaFile(data, mime, mediaDir, warnings, qNum) {
+  const mimeNorm = String(mime ?? '').toLowerCase();
+  const ext = IMAGE_EXT_BY_MIME[mimeNorm];
+  if (!Buffer.isBuffer(data) || data.length === 0) {
+    warnings.push(`вопрос ${qNum}: пустая картинка — пропущена`);
+    return null;
+  }
+  if (!ext) {
+    warnings.push(
+      `вопрос ${qNum}: формат картинки ${mimeNorm || '—'} не поддерживается (png, jpeg, gif, webp, bmp, tiff)`
+    );
+    return null;
+  }
+  if (data.length > MEDIA_MAX_BYTES) {
+    warnings.push(
+      `вопрос ${qNum}: картинка ${(data.length / 1048576).toFixed(1)} МБ больше лимита ${MEDIA_MAX_BYTES / 1048576} МБ — пропущена`
+    );
+    return null;
+  }
+  if (!mediaDir) {
+    warnings.push(`вопрос ${qNum}: картинка не сохранена — каталог media не задан (DIM_MEDIA_DIR)`);
+    return null;
+  }
+  const hash = createHash('sha1').update(data).digest('hex').slice(0, 12);
+  const fileName = `q_${hash}.${ext}`;
+  try {
+    mkdirSync(mediaDir, { recursive: true });
+    const target = join(mediaDir, fileName);
+    if (!existsSync(target)) writeFileSync(target, data);
+  } catch (error) {
+    warnings.push(`вопрос ${qNum}: не удалось сохранить картинку: ${error.message}`);
+    return null;
+  }
+  return { fileName, mime: mimeNorm };
+}
 
 export class GameError extends Error {
   constructor(message, { status = 400, details = null } = {}) {
@@ -137,6 +202,9 @@ export function normalizeQuestion(q) {
     accepted_answers: accepted.length ? accepted.join('; ') : null,
     rejected_answers: q?.rejected_answers != null ? String(q.rejected_answers).trim() || null : null,
     commentary: q?.commentary != null ? String(q.commentary).trim() || null : null,
+    media_file: q?.media_file ?? null,
+    media_mime: q?.media_mime ?? null,
+    media_kind: q?.media_kind ?? null,
   };
 }
 
@@ -177,17 +245,44 @@ function parseDocxPackage(base64) {
     throw new GameError(`DOCX не разобран: ${error.message}`);
   }
   const warnings = [...(parsed.warnings ?? [])];
-  const withMedia = (parsed.questions ?? []).filter((q) => Number(q.needs_media) === 1).length;
-  if (withMedia) warnings.push(`вопросов с картинками: ${withMedia} — картинки в игре не показываются`);
-  const questions = (parsed.questions ?? []).map((q) => ({
-    text: q.text,
-    answer: q.answer,
-    commentary: q.commentary || null,
-  }));
+  const mediaByPath = new Map((parsed.media ?? []).map((m) => [m.path, m]));
+  const questions = (parsed.questions ?? []).map((q, idx) => {
+    const entry = q.image ? mediaByPath.get(q.image) : null;
+    if (Number(q.needs_media) === 1 && !entry) {
+      warnings.push(`вопрос ${idx + 1}: картинка-раздатка не найдена в DOCX — вопрос будет без картинки`);
+    }
+    return {
+      text: q.text,
+      answer: q.answer,
+      commentary: q.commentary || null,
+      mediaKind: entry ? q.media_kind ?? 'graphics' : null,
+      mediaData: entry?.data ?? null,
+      mediaMime: entry?.mime ?? null,
+    };
+  });
   return { questions, warnings };
 }
 
-function preparePackage(team, input) {
+/** Картинка из JSON-вопроса: data-URI (поле image / image_base64) или base64 + image_mime. */
+function jsonImageOf(q, warnings, idx) {
+  const raw = q?.image_base64 ?? q?.imageBase64 ?? q?.image ?? null;
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    warnings.push(`вопрос ${idx + 1}: поле image должно быть строкой (data-URI base64)`);
+    return null;
+  }
+  const s = raw.trim();
+  const m = /^data:([a-z]+\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(s);
+  if (m) return { data: Buffer.from(m[2], 'base64'), mime: m[1].toLowerCase() };
+  const mime = q?.image_mime ?? q?.imageMime ?? null;
+  if (mime) return { data: Buffer.from(s, 'base64'), mime: String(mime).toLowerCase() };
+  warnings.push(
+    `вопрос ${idx + 1}: поле image не распознано — нужен data-URI data:image/...;base64,... (или image_base64 + image_mime)`
+  );
+  return null;
+}
+
+function preparePackage(team, input, { mediaDir = null } = {}) {
   const format = String(input?.format ?? '').toLowerCase();
   let questions;
   let warnings = [];
@@ -198,6 +293,12 @@ function preparePackage(team, input) {
     const text = typeof input.json === 'string' ? input.json : '';
     if (!text.trim()) throw new GameError('пустой JSON');
     ({ questions, teamField } = parseJsonPackage(text));
+    const imgWarnings = [];
+    questions = questions.map((q, idx) => {
+      const img = jsonImageOf(q, imgWarnings, idx);
+      return { ...q, mediaData: img?.data ?? null, mediaMime: img?.mime ?? null, mediaKind: img ? 'graphics' : null };
+    });
+    warnings.push(...imgWarnings);
     payload = text;
   } else if (format === 'docx') {
     filename = input.filename ? String(input.filename).slice(0, 120) : 'package.docx';
@@ -225,19 +326,30 @@ function preparePackage(team, input) {
   if (teamField && String(teamField).trim().toLowerCase() !== team.name.toLowerCase()) {
     warnings.push(`в пакете указана команда «${teamField}» — сохраняем за «${team.name}»`);
   }
-  const normalized = questions.map(normalizeQuestion);
+  const normalized = questions.map((q, idx) => {
+    const norm = normalizeQuestion(q);
+    if (q.mediaData) {
+      const saved = saveMediaFile(q.mediaData, q.mediaMime, mediaDir, warnings, idx + 1);
+      if (saved) {
+        norm.media_file = saved.fileName;
+        norm.media_mime = saved.mime;
+        norm.media_kind = q.mediaKind || 'graphics';
+      }
+    }
+    return norm;
+  });
   return { format, questions: normalized, warnings, payload, filename };
 }
 
 /** Принять пакет вопросов от команды (до старта игры). Повторная отправка заменяет пакет. */
-export function submitPackage(db, token, input) {
+export function submitPackage(db, token, input, opts = {}) {
   ensureGame(db);
   const team = teamByToken(db, token);
   const game = getGame(db);
   if (game.status !== 'questions') {
     throw new GameError('приём пакетов закрыт: игра уже идёт или завершена', { status: 409 });
   }
-  const prep = preparePackage(team, input);
+  const prep = preparePackage(team, input, opts);
   db.exec('BEGIN');
   try {
     db.prepare('DELETE FROM questions WHERE game_id = ? AND author_team_id = ?').run(
@@ -246,8 +358,8 @@ export function submitPackage(db, token, input) {
     );
     const ins = db.prepare(
       `INSERT INTO questions (game_id, author_team_id, round_no, slot_no, text, answer,
-         accepted_answers, rejected_answers, commentary, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`
+         accepted_answers, rejected_answers, commentary, media_file, media_mime, media_kind, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`
     );
     prep.questions.forEach((q, i) => {
       ins.run(
@@ -259,7 +371,10 @@ export function submitPackage(db, token, input) {
         q.answer,
         q.accepted_answers,
         q.rejected_answers,
-        q.commentary
+        q.commentary,
+        q.media_file,
+        q.media_mime,
+        q.media_kind
       );
     });
     const meta = JSON.stringify({
@@ -283,6 +398,7 @@ export function submitPackage(db, token, input) {
     questionsCount: prep.questions.length,
     warnings: prep.warnings,
     format: prep.format,
+    mediaCount: prep.questions.filter((q) => q.media_file).length,
   };
 }
 
@@ -382,7 +498,7 @@ export function questionNumber(game, q) {
 }
 
 /** Ответ команды на текущий вопрос (можно переписать до фиксации / конца таймера). */
-export function submitAnswer(db, token, rawAnswer) {
+export function submitAnswer(db, token, rawAnswer, { pass = false } = {}) {
   processDue(db);
   const game = getGame(db);
   if (game.status !== 'playing') throw new GameError('игра не идёт', { status: 409 });
@@ -398,14 +514,25 @@ export function submitAnswer(db, token, rawAnswer) {
   if (q.author_team_id === team.id) {
     throw new GameError('на свой вопрос команда не отвечает', { status: 409 });
   }
+  if (pass) {
+    // явный «ПАС»: команда отказалась отвечать (можно передумать и дать ответ до конца времени)
+    db.prepare(
+      `INSERT INTO submissions (question_id, team_id, answer_raw, is_pass, submitted_at)
+       VALUES (?, ?, NULL, 1, CURRENT_TIMESTAMP)
+       ON CONFLICT(question_id, team_id) DO UPDATE SET
+         answer_raw = NULL, is_pass = 1, submitted_at = CURRENT_TIMESTAMP,
+         is_correct = NULL, checked_at = NULL`
+    ).run(q.id, team.id);
+    return { questionId: q.id, answer: null, pass: true };
+  }
   const answer = String(rawAnswer ?? '').trim();
   if (!answer) throw new GameError('пустой ответ');
   if (answer.length > 300) throw new GameError('ответ длиннее 300 символов');
   db.prepare(
-    `INSERT INTO submissions (question_id, team_id, answer_raw, submitted_at)
-     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `INSERT INTO submissions (question_id, team_id, answer_raw, is_pass, submitted_at)
+     VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
      ON CONFLICT(question_id, team_id) DO UPDATE SET
-       answer_raw = excluded.answer_raw, submitted_at = CURRENT_TIMESTAMP,
+       answer_raw = excluded.answer_raw, is_pass = 0, submitted_at = CURRENT_TIMESTAMP,
        is_correct = NULL, checked_at = NULL`
   ).run(q.id, team.id, answer);
   return { questionId: q.id, answer };
@@ -453,12 +580,9 @@ export function finalizeQuestion(db, { overrides, now = Date.now() } = {}) {
     const results = [];
     for (const s of subs) {
       if (s.team_id === q.author_team_id) continue;
-      const auto = isAcceptedAnswer(
-        s.answer_raw ?? '',
-        q.answer,
-        q.accepted_answers,
-        q.rejected_answers
-      );
+      const auto = Number(s.is_pass) === 1
+        ? false
+        : isAcceptedAnswer(s.answer_raw ?? '', q.answer, q.accepted_answers, q.rejected_answers);
       const hasOverride =
         overrides &&
         typeof overrides === 'object' &&
@@ -726,6 +850,8 @@ export function publicState(db) {
       total: totalQuestions(game),
       authorName: q.author_name,
       text: q.text,
+      mediaUrl: q.media_file ? `/media/${q.media_file}` : null,
+      mediaKind: q.media_kind ?? null,
       finalized: Boolean(q.finalized_at),
       answer: q.finalized_at ? q.answer : null,
       accepted: q.finalized_at ? q.accepted_answers : null,
@@ -810,8 +936,11 @@ export function teamState(db, token) {
       isAuthor: q.author_team_id === team.id,
       authorName: q.author_name,
       text: q.text,
+      mediaUrl: q.media_file ? `/media/${q.media_file}` : null,
+      mediaKind: q.media_kind ?? null,
       finalized: Boolean(q.finalized_at),
       myAnswer: mine?.answer_raw ?? null,
+      myPass: Boolean(mine?.is_pass),
       myCorrect: mine ? (mine.is_correct === null ? null : Boolean(mine.is_correct)) : null,
       answer: q.finalized_at ? q.answer : null,
       accepted: q.finalized_at ? q.accepted_answers : null,
@@ -871,7 +1000,8 @@ export function adminState(db) {
     const rows = answeringTeams.map((t) => {
       const s = byTeam.get(t.id);
       const answer = s?.answer_raw ?? null;
-      const autoCorrect = s
+      const isPass = Boolean(s?.is_pass);
+      const autoCorrect = s && !isPass
         ? isAcceptedAnswer(answer ?? '', q.answer, q.accepted_answers, q.rejected_answers)
         : false;
       return {
@@ -879,6 +1009,7 @@ export function adminState(db) {
         teamName: t.name,
         submitted: Boolean(s && s.submitted_at),
         answer,
+        isPass,
         isCorrect: s ? (s.is_correct === null ? null : Boolean(s.is_correct)) : null,
         autoCorrect,
       };
@@ -902,6 +1033,8 @@ export function adminState(db) {
       authorTeamId: q.author_team_id,
       authorName: q.author_name,
       text: q.text,
+      mediaUrl: q.media_file ? `/media/${q.media_file}` : null,
+      mediaKind: q.media_kind ?? null,
       answer: q.answer,
       accepted_answers: q.accepted_answers,
       rejected_answers: q.rejected_answers,

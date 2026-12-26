@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS questions (
   accepted_answers TEXT,
   rejected_answers TEXT,
   commentary TEXT,
+  media_file TEXT,                            -- имя картинки-раздатки в media-каталоге (если есть)
+  media_mime TEXT,                            -- MIME картинки (image/png, image/jpeg, …)
+  media_kind TEXT,                            -- тип медиа ('graphics')
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
   submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   finalized_at TEXT,                          -- когда вопрос закрыт (подсчитаны очки)
@@ -76,6 +79,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
   team_id INTEGER NOT NULL REFERENCES teams(id),
   answer_raw TEXT,
+  is_pass INTEGER NOT NULL DEFAULT 0,         -- команда нажала «ПАС» (явный отказ от ответа)
   is_correct INTEGER CHECK (is_correct IN (0, 1) OR is_correct IS NULL),
   submitted_at TEXT,
   checked_at TEXT,

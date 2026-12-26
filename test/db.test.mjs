@@ -40,6 +40,10 @@ test('миграция старой БД: openDb добавляет колонк
     assert.ok(cols('teams').has('token'));
     assert.ok(cols('questions').has('finalized_at'));
     assert.ok(cols('questions').has('submitted_at'));
+    for (const c of ['media_file', 'media_mime', 'media_kind']) {
+      assert.ok(cols('questions').has(c), `questions.${c} не добавлена миграцией`);
+    }
+    assert.ok(cols('submissions').has('is_pass'));
 
     // на мигрированной БД игра запускается и таймер выставлен
     const mk = (name) =>

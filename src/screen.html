@@ -33,9 +33,16 @@
     display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     color: #93a4c4; font-size: clamp(14px, 1.3vw, 20px); margin-bottom: 10px;
   }
+  .q-body {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: auto;
+  }
   .q-text {
     white-space: pre-wrap; font-size: clamp(22px, 2.6vw, 46px); line-height: 1.35;
-    font-weight: 600; overflow-y: auto; flex: 1; min-height: 0;
+    font-weight: 600; overflow-y: auto; flex: 1 1 auto; min-height: 3.6em;
+  }
+  #q-image {
+    flex: 0 1 auto; min-height: 90px; max-height: 55%; max-width: 100%; object-fit: contain;
+    display: block; margin: 0 auto; border-radius: 12px;
   }
   .timer { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
   #timerText { font-variant-numeric: tabular-nums; font-weight: 800; font-size: clamp(44px, 6vw, 96px); line-height: 1; }
@@ -45,7 +52,11 @@
   #timerFill { height: 100%; width: 100%; background: #3b82f6; border-radius: 999px; transition: width .15s linear; }
   #timerFill.low { background: #ef4444; }
   #timerFill.reveal { background: #10b981; }
-  .reveal { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: rgba(16, 185, 129, .12); border-left: 6px solid #10b981; }
+  .reveal {
+    flex: 0 0 auto; margin-top: 12px; padding: 16px 18px; border-radius: 14px;
+    background: rgba(16, 185, 129, .12); border-left: 6px solid #10b981;
+    max-height: 55%; overflow: auto;
+  }
   .reveal .label { color: #93a4c4; font-size: clamp(13px, 1.2vw, 18px); }
   .reveal .ans { font-size: clamp(26px, 3.2vw, 56px); font-weight: 800; margin: 4px 0 6px; }
   .reveal .accepted, .reveal .comment { color: #b6c4de; font-size: clamp(14px, 1.4vw, 22px); white-space: pre-wrap; }
@@ -87,7 +98,10 @@
         <span id="timerLabel"></span>
       </div>
       <div id="timerTrack"><div id="timerFill"></div></div>
-      <div id="q-text" class="q-text"></div>
+      <div class="q-body">
+        <div id="q-text" class="q-text"></div>
+        <img id="q-image" alt="" hidden>
+      </div>
       <div id="reveal" class="reveal" hidden>
         <div class="label">Правильный ответ</div>
         <div class="ans" id="reveal-answer"></div>
@@ -173,6 +187,13 @@
       $('q-progress').textContent = `Вопрос ${q.number} из ${q.total} · раунд ${q.round}`;
       $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
       $('q-text').textContent = q.text;
+      if (q.mediaUrl) {
+        if ($('q-image').getAttribute('src') !== q.mediaUrl) $('q-image').setAttribute('src', q.mediaUrl);
+        $('q-image').hidden = false;
+      } else {
+        $('q-image').hidden = true;
+        $('q-image').removeAttribute('src');
+      }
       $('reveal').hidden = !q.finalized;
       if (q.finalized) {
         $('reveal-answer').textContent = q.answer || '—';
@@ -180,7 +201,7 @@
         $('reveal-comment').textContent = q.commentary || '';
         $('reveal-k').textContent = `Верно ответили: ${q.k} из ${q.answering}`;
       }
-      const fitKey = `${q.text}|${q.finalized ? 'reveal' : 'question'}|${window.innerWidth}x${window.innerHeight}`;
+      const fitKey = `${q.text}|${q.mediaUrl || ''}|${q.finalized ? 'reveal' : 'question'}|${window.innerWidth}x${window.innerHeight}`;
       if (fitKey !== lastFitKey) {
         lastFitKey = fitKey;
         fitQuestion();
@@ -239,6 +260,7 @@
   }
 
   window.addEventListener('resize', () => { lastFitKey = ''; });
+  $('q-image').addEventListener('load', () => { lastFitKey = ''; fitQuestion(); });
   poll();
   setInterval(poll, 500);
   setInterval(paint, 100);

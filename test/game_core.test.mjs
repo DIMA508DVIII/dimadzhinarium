@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   openDb,
   joinTeam,
@@ -433,4 +436,94 @@ test('publicState: экран зала — ответ скрыт до фикса
   assert.ok(ps.question.answer);
   assert.equal(ps.question.k, 0);
   assert.equal(ps.question.answering, 2);
+});
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64'
+);
+
+test('медиа: картинка из JSON (data-URI) сохраняется в media-каталог и видна в состояниях', () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'dim-media-'));
+  try {
+    const { db, teams } = setup(3, { submit: false });
+    for (const t of teams) submitJson(db, t.token, mkQuestions(t.name));
+    // команда 1 переотправляет пакет с картинкой в вопросе 1
+    const qs = mkQuestions(teams[0].name);
+    qs[0] = { ...qs[0], image: `data:image/png;base64,${PNG_1X1.toString('base64')}` };
+    const res = submitPackage(
+      db,
+      teams[0].token,
+      { format: 'json', json: JSON.stringify({ questions: qs }) },
+      { mediaDir }
+    );
+    assert.equal(res.mediaCount, 1);
+    assert.ok(!res.warnings.some((w) => /картинк/.test(w)), res.warnings.join('; '));
+    const row = db
+      .prepare('SELECT media_file, media_mime, media_kind FROM questions WHERE author_team_id = ? AND round_no = 1')
+      .get(teams[0].id);
+    assert.match(row.media_file, /^q_[0-9a-f]{12}\.png$/);
+    assert.equal(row.media_mime, 'image/png');
+    assert.equal(row.media_kind, 'graphics');
+    assert.ok(existsSync(join(mediaDir, row.media_file)));
+    assert.deepEqual(readFileSync(join(mediaDir, row.media_file)), PNG_1X1);
+    // состояния отдают mediaUrl
+    startGame(db);
+    const ts = teamState(db, teams[1].token);
+    assert.equal(ts.question.mediaUrl, `/media/${row.media_file}`);
+    assert.equal(ts.question.mediaKind, 'graphics');
+    assert.equal(adminState(db).question.mediaUrl, `/media/${row.media_file}`);
+    assert.equal(publicState(db).question.mediaUrl, `/media/${row.media_file}`);
+    // без mediaDir — предупреждение, картинки нет
+    const { db: db2, teams: teams2 } = setup(2, { submit: false });
+    const res2 = submitPackage(db2, teams2[0].token, {
+      format: 'json',
+      json: JSON.stringify({ questions: qs }),
+    });
+    assert.equal(res2.mediaCount, 0);
+    assert.ok(res2.warnings.some((w) => /каталог media не задан/.test(w)));
+    // неподдерживаемый формат — предупреждение
+    const { db: db3, teams: teams3 } = setup(1, { submit: false });
+    const svgQs = mkQuestions(teams3[0].name);
+    svgQs[0] = { ...svgQs[0], image: `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}` };
+    const res3 = submitPackage(db3, teams3[0].token, { format: 'json', json: JSON.stringify({ questions: svgQs }) }, { mediaDir });
+    assert.equal(res3.mediaCount, 0);
+    assert.ok(res3.warnings.some((w) => /не поддерживается/.test(w)));
+  } finally {
+    rmSync(mediaDir, { recursive: true, force: true });
+  }
+});
+
+test('ПАС: явный отказ, можно передумать, в зачёте неверно', () => {
+  const { db, teams } = setup(3);
+  startGame(db);
+  const ansTeam = teams[1];
+  // ПАС
+  submitAnswer(db, ansTeam.token, '', { pass: true });
+  let st = adminState(db);
+  let row = st.question.submissions.find((s) => s.teamId === ansTeam.id);
+  assert.equal(row.submitted, true);
+  assert.equal(row.isPass, true);
+  assert.equal(row.answer, null);
+  assert.equal(row.autoCorrect, false);
+  let ts = teamState(db, ansTeam.token);
+  assert.equal(ts.question.myPass, true);
+  assert.equal(ts.question.myAnswer, null);
+  // передумал — обычный ответ заменяет ПАС
+  submitAnswer(db, ansTeam.token, `Ответ-${teams[0].name}-1`);
+  st = adminState(db);
+  row = st.question.submissions.find((s) => s.teamId === ansTeam.id);
+  assert.equal(row.isPass, false);
+  assert.equal(row.answer, `Ответ-${teams[0].name}-1`);
+  assert.equal(row.autoCorrect, true);
+  ts = teamState(db, ansTeam.token);
+  assert.equal(ts.question.myPass, false);
+  // снова ПАС → фиксация: неверно, k = 0
+  submitAnswer(db, ansTeam.token, null, { pass: true });
+  const fin = finalizeQuestion(db);
+  assert.equal(fin.k, 0);
+  ts = teamState(db, ansTeam.token);
+  assert.equal(ts.question.myPass, true);
+  assert.equal(ts.question.myCorrect, false);
+  assert.equal(ts.question.myPoints, 0);
 });

@@ -5,7 +5,7 @@
 i-м слоте), на вопрос отвечают `N−1` команд. Очки: при `k` верных из `N−1` (1 ≤ k ≤ N−2) каждая
 верная команда получает `(N−1) − k`, автор — `k`; при `k = 0` и `k = N−1` очков не получает никто.
 Есть режим «хардкор» (автор получает столько же, сколько верная команда). Игра — онлайн через
-веб-клиент: страница команды (JSON-пакет или DOCX) и админка ведущего.
+веб-клиент: страница команды (JSON-пакет или DOCX с картинками-раздатками), админка ведущего и экран зала.
 
 Полные правила и требования к вопросам — [`RULES.md`](RULES.md).
 
@@ -17,24 +17,24 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | Файл | Что это |
 |---|---|
 | `RULES.md` | правила: ход игры, таблица очков, требования к вопросам, зачёт LQUIZ |
-| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive`, `packages`, `questions` (accepted/rejected, finalized_at), `submissions`, `score_events`, `v_team_totals` |
+| `schema.sql` | SQLite: `teams` (+token, position, is_bot), `games` (team_count 3..7, scoring_mode, phase, question_time_ms, reveal_ms, deadline_at_ms, paused_at_ms, pause_remaining_ms), `games_archive`, `packages`, `questions` (accepted/rejected, finalized_at, media_file/media_mime/media_kind), `submissions` (+is_pass — ПАС), `score_events`, `v_team_totals` |
 | `src/scoring.mjs` | `scoreQuestion`, `scoreQuestionForTeams`, `awardQuestion`, `answeringFor` (3…7 команд; `normal` / `hardcore`) |
 | `src/answer_clean.mjs` | зачёт «как в LQUIZ»: `normalizeAnswer`, `answerVariants`, `splitAnswerSections`, `zachetFromAnswer`, `isAcceptedAnswer` |
 | `src/validate_questions.mjs` | валидатор пакета команды (запрещённые формулировки, «или», ≤6 вопросов, дубли, `acceptedOf`) |
 | `src/docx_parse.mjs` | разбор DOCX (порт из движка LQUIZ, без зависимостей) |
 | `src/db.mjs` | открытие SQLite (`node:sqlite`) + применение `schema.sql` |
-| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд |
-| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/screen` — экран зала, `/api/*` |
+| `src/game.mjs` | логика: лобби (`joinTeam`), пакеты (`submitPackage`), настройки (`updateSettings`), старт (`startGame`), ответы, `finalizeQuestion` (→ фаза `reveal`), `advanceAfterReveal`, `processDue` (таймер), пауза (`pauseQuestion`/`resumeQuestion`), новая игра (`newGame`, архив `games_archive`), `teamState`/`adminState`/`publicState`, лидерборд, картинки-раздатки (DOCX/JSON → media-каталог), `submitAnswer(…, {pass})` |
+| `src/server.mjs` | HTTP-сервер: `/` — команда, `/admin` — админка, `/screen` — экран зала, `/media/<файл>` — картинки, `/api/*` |
 | `src/client.html`, `src/admin.html`, `src/screen.html` | страницы команды, ведущего и экран для зала (проектор) |
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
-| `test/*.test.mjs` | 58 тестов `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер/пауза/новая игра, HTTP-сервер, HTML-скрипты, миграция БД) |
+| `test/*.test.mjs` | 61 тест `node:test` (scoring, answer_clean, валидатор, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, HTTP-сервер, HTML-скрипты, миграция БД) |
 
 Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
 
 ```bash
-npm test                   # node --test test/*.test.mjs — 58 тестов
+npm test                   # node --test test/*.test.mjs — 61 тест
 npm run validate           # валидатор на data/questions.sample.json → ✅
 npm run server             # сервер: http://127.0.0.1:3010/ и /admin?token=…
 npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_TG × 6 через HTTP (нужен банк LQUIZ)
@@ -56,7 +56,8 @@ npm run smoke:server -- --bank /путь/к/hermes_chgk.db   # смоук BINGO_
 ```bash
 npm run server                       # node src/server.mjs [dbPath] [port]; по умолчанию ./dimadzhinarium.db и :3010
 ADMIN_TOKEN=... PORT=3010 node src/server.mjs
-# env: QUESTION_TIME_MS (по умолчанию 60000), REVEAL_MS (8000), ADMIN_TOKEN, HOST, DIM_DB
+# env: QUESTION_TIME_MS (по умолчанию 60000), REVEAL_MS (8000), ADMIN_TOKEN, HOST, DIM_DB,
+#      DIM_MEDIA_DIR (каталог картинок-раздаток; по умолчанию <папка БД>/media)
 ```
 
 - **Команда**: открывает `http://<host>:<port>/` → вводит название → вставляет JSON пакета в поле или
@@ -85,19 +86,27 @@ ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 - **Новая игра**: `POST /api/admin/new-game` — завершённая партия уходит в `games_archive`
   (лидерборд, команды, вопросы), команды/пакеты/ответы/очки очищаются, лобби готово к
   новой игре; в лобби кнопка просто сбрасывает команды. Архив (последние 20) виден в админке.
-- **JSON-пакет**: `{ "team": "…", "questions": [ { "text", "answer", "accepted_answers", "rejected_answers", "commentary" } ] }`
+- **Картинки-раздатки**: из DOCX (`word/media`) и из JSON (`"image": "data:image/png;base64,…"`
+  либо `image_base64` + `image_mime`) сохраняются в media-каталог (`DIM_MEDIA_DIR`, по умолчанию
+  `<папка БД>/media`) под именем `q_<sha1>.png` и отдаются по `GET /media/<файл>`; показываются
+  команде, ведущему и на экране зала. Одна картинка на вопрос; png/jpeg/gif/webp/bmp/tiff,
+  до 5 МБ. Если каталог не задан или формат не поддерживается — предупреждение в пакете.
+- **ПАС**: кнопка «ПАС» в клиенте (`POST /api/team/answer { pass: true }`) — команда явно
+  отказывается; в админке видно «ПАС», в зачёте неверно; передумать и отправить ответ можно
+  до конца времени.
+- **JSON-пакет**: `{ "team": "…", "questions": [ { "text", "answer", "accepted_answers", "rejected_answers", "commentary", "image": "data:image/png;base64,…" } ] }`
   (или просто массив вопросов). Хвост «Зачёт: …» в `answer` разбирается как в LQUIZ и сохраняется
   в `accepted_answers`.
 - **API** (JSON): `POST /api/join`, `GET /api/team/state` (в `game`: `phase`, `timeLeftMs`,
-  `revealLeftMs`, `questionTimeMs`, `revealMs`), `POST /api/team/package`, `POST /api/team/answer`
-  (заголовок `X-Team-Token`); `GET /api/admin/state` (`canFinalize`, `canNext`), `POST /api/admin/start`,
+  `revealLeftMs`, `questionTimeMs`, `revealMs`, `question.mediaUrl`), `POST /api/team/package`,
+  `POST /api/team/answer` (`{ answer }` или `{ pass: true }` — ПАС; заголовок `X-Team-Token`); `GET /api/admin/state` (`canFinalize`, `canNext`), `POST /api/admin/start`,
   `POST /api/admin/finalize` (`{ overrides: { teamId: true|false } }` → ответ содержит `phase: 'reveal'`,
   `revealMs`, `revealEndsAtMs`), `POST /api/admin/next` (досрочно закончить показ ответа),
   `POST /api/admin/pause` / `POST /api/admin/resume` (пауза вопроса и продолжение),
   `POST /api/admin/new-game` (финиш в архив + сброс лобби),
   `POST /api/admin/settings` (`{ scoringMode, questionTimeMs, revealMs }`, до старта),
   `GET /api/public/state` (статус, таймеры, вопрос/ответ в reveal, лидерборд — для `/screen`),
-  `GET /api/health`.
+  `GET /media/<файл>` (картинка-раздатка), `GET /api/health`.
 
 Смоук на реальных вопросах BINGO_TG (6 команд × 6, через HTTP):
 
@@ -112,7 +121,6 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 - Офлайн-валидатор ботом (формат/дубли/сложность через RAG) — есть только прогон
   `tools/simulate_game.mjs` и валидатор `src/validate_questions.mjs`.
 - Комнаты (несколько параллельных игр на одном сервере): одна игра (`games.id = 'main'`) на БД.
-- Картинки и медиа в вопросах: DOCX-картинки не показываются (выдаётся предупреждение).
 - Реалтайм-транспорт: клиент и админка опрашивают состояние раз в 0.5 с (без WebSocket).
 
 ## Тест-прогон ботами (`tools/simulate_game.mjs`)

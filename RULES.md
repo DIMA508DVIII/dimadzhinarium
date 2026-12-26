@@ -124,6 +124,14 @@
 }
 ```
 
+**Картинки-раздатки.** Вопрос может содержать одну картинку: в DOCX — картинка в блоке вопроса
+(вынимается из `word/media`), в JSON — поле `image` с data-URI (`data:image/png;base64,…`) или
+`image_base64` + `image_mime`. Поддерживаются png, jpeg, gif, webp, bmp, tiff до 5 МБ; картинка
+показывается командам, ведущему и на экране зала.
+
+**ПАС.** Команда может нажать «ПАС» — ответ не засчитывается (как неверный), но можно передумать
+и отправить ответ до конца времени на вопрос.
+
 Проверка пакета: `node src/validate_questions.mjs <package.json>`.
 Правила проверки — `src/validate_questions.mjs`, тесты — `test/validate_questions.test.mjs`,
 зачёт — `test/answer_clean.test.mjs`.

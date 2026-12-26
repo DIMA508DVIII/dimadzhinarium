@@ -22,6 +22,10 @@ const MIGRATIONS = [
   ['teams', 'created_at', 'TEXT'],
   ['questions', 'submitted_at', 'TEXT'],
   ['questions', 'finalized_at', 'TEXT'],
+  ['questions', 'media_file', 'TEXT'],
+  ['questions', 'media_mime', 'TEXT'],
+  ['questions', 'media_kind', 'TEXT'],
+  ['submissions', 'is_pass', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 function migrate(db) {
