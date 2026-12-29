@@ -424,7 +424,7 @@
     $('start-hint').textContent = st.startHint || (st.canStart ? 'все пакеты на месте — можно стартовать' : '');
     $('teams-body').innerHTML = st.teams.map((t, i) => {
       const stockPill = t.source
-        ? ` <span class="pill" title="пакет выдан из запаса вопросов">${esc(String(t.source).replace(/^stock:/, ''))}</span>`
+        ? ` <span class="pill" title="пример пакета для тестирования (выдан из запаса вопросов)">${esc(String(t.source).replace(/^stock:/, ''))}</span>`
         : '';
       const pkg = t.submitted
         ? `<span class="ok">✅ ${t.questionsCount}/6</span>${stockPill}`

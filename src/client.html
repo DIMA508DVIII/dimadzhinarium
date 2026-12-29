@@ -452,7 +452,7 @@
           ? ` · сложность ≈ ${st.package.difficulty.average}/5 (${st.package.difficulty.label})`
           : '';
         const srcNote = st.package.source
-          ? ` · из запаса ${esc(String(st.package.source).replace(/^stock:/, ''))} (можно заменить своим: вставьте JSON и нажмите «Отправить JSON»)`
+          ? ` · пример пакета (${esc(String(st.package.source).replace(/^stock:/, ''))}) для тестирования — можно заменить своим: вставьте JSON и нажмите «Отправить JSON»`
           : '';
         $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}${esc(diffNote)}${srcNote}</div>` + renderWarnings(st.package.warnings);
       } else {
