@@ -87,6 +87,22 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 
 -- Ответы команд на чужие вопросы (N−1 команд на каждый вопрос).
+-- Запас вопросов для новых команд (загружается из data/questions_<пакет>.json
+-- при старте сервера; см. src/stock.mjs). Сейчас — пакет BINGO_TG из банка LQUIZ.
+CREATE TABLE IF NOT EXISTS stock_questions (
+  id INTEGER PRIMARY KEY,
+  package TEXT NOT NULL,                       -- имя пакета-источника (BINGO_TG)
+  question_key TEXT NOT NULL UNIQUE,           -- id вопроса в банке (q_…)
+  text TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  accepted_answers TEXT,
+  rejected_answers TEXT,
+  commentary TEXT,
+  author TEXT,
+  source_url TEXT,
+  difficulty REAL                              -- эвристика сложности 1…5
+);
+
 CREATE TABLE IF NOT EXISTS submissions (
   id INTEGER PRIMARY KEY,
   question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,

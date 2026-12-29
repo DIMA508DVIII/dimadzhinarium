@@ -101,9 +101,13 @@ rm -rf "$ASSETS/server"
 mkdir -p "$ASSETS/server/src"
 cp "$SRC"/*.mjs "$SRC"/*.html "$ASSETS/server/src/"
 cp "$SCHEMA" "$ASSETS/server/schema.sql"
+# запас вопросов BINGO_TG (src/stock.mjs читает ../data/questions_BINGO_TG.json)
+mkdir -p "$ASSETS/server/data"
+cp "$PROJECT_ROOT/data/questions_BINGO_TG.json" "$ASSETS/server/data/questions_BINGO_TG.json"
 # сервер читает schema.sql как ../schema.sql от src/db.mjs — раскладка выше это повторяет
 test -f "$ASSETS/server/src/server.mjs"
 test -f "$ASSETS/server/schema.sql"
+test -f "$ASSETS/server/data/questions_BINGO_TG.json"
 echo "  файлов: $(find "$ASSETS/server" -type f | wc -l), $(du -sh "$ASSETS/server" | cut -f1)"
 
 echo "✅ runtime готов:"

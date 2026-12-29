@@ -423,7 +423,12 @@
     $('start-btn').disabled = !st.canStart;
     $('start-hint').textContent = st.startHint || (st.canStart ? 'все пакеты на месте — можно стартовать' : '');
     $('teams-body').innerHTML = st.teams.map((t, i) => {
-      const pkg = t.submitted ? `<span class="ok">✅ ${t.questionsCount}/6</span>` : `<span class="warn">${t.questionsCount}/6</span>`;
+      const stockPill = t.source
+        ? ` <span class="pill" title="пакет выдан из запаса вопросов">${esc(String(t.source).replace(/^stock:/, ''))}</span>`
+        : '';
+      const pkg = t.submitted
+        ? `<span class="ok">✅ ${t.questionsCount}/6</span>${stockPill}`
+        : `<span class="warn">${t.questionsCount}/6</span>`;
       const warns = (t.warnings || []).length ? t.warnings.map((w) => `⚠️ ${esc(w)}`).join('<br>') : '';
       const diff = t.difficulty
         ? `${t.difficulty.average}/5 · ${esc(t.difficulty.label)}` +

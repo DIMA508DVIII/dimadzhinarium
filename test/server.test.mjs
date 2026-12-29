@@ -114,7 +114,8 @@ function makeQuestions(teamName) {
 }
 
 async function startTestApp(extra = {}) {
-  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token', bankPath: null, ...extra });
+  // запас BINGO_TG в обычных HTTP-тестах выключен (вход не выдаёт пакет автоматически)
+  const app = createApp({ dbPath: ':memory:', adminToken: 'test-admin-token', bankPath: null, stockFile: null, ...extra });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   return { ...app, base, close: () => app.dispose() };

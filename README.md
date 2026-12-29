@@ -36,6 +36,8 @@ i-м слоте), на вопрос отвечают `N−1` команд. Оч�
 | `tools/simulate_game.mjs` | тест-прогон ботами по банку вопросов LQUIZ (`--bank`) |
 | `tools/smoke_server.mjs` | смоук сервера на реальных вопросах BINGO_TG (6 команд × 6, `--bank`) |
 | `data/questions.sample.json` | пример пакета (exact / зачёт по фамилии / пара / «Зачёт:» в answer) |
+| `data/questions_BINGO_TG.json` | запас вопросов для новых команд: 212 вопросов пакета BINGO_TG из банка LQUIZ (163 КБ, без медиа) |
+| `src/stock.mjs` | импорт запаса в `stock_questions` и выдача 6 вопросов новым командам при входе |
 | `test/*.test.mjs` | 72 теста `node:test` (scoring, answer_clean, валидатор + банк/сложность, симуляция, game core + таймер/пауза/новая игра/медиа/ПАС, комнаты, боты, HTTP-сервер + комнаты/боты/SSE, HTML-скрипты, миграция БД) |
 
 Нужен Node.js >= 22.5 (`node:sqlite`); внешних npm-зависимостей нет — `npm install` не требуется.
@@ -65,7 +67,8 @@ npm run server                       # node src/server.mjs [dbPath] [port]; по
 ADMIN_TOKEN=... PORT=3010 node src/server.mjs
 # env: QUESTION_TIME_MS (по умолчанию 60000), REVEAL_MS (8000), ADMIN_TOKEN, HOST, DIM_DB,
 #      DIM_MEDIA_DIR (каталог картинок-раздаток; по умолчанию <папка БД>/media),
-#      DIM_BANK_DB (банк LQUIZ: дубли, сложность, пакеты ботов; по умолчанию ../improved/hermes_chgk.db)
+#      DIM_BANK_DB (банк LQUIZ: дубли, сложность, пакеты ботов; по умолчанию ../improved/hermes_chgk.db),
+#      DIM_STOCK_FILE (запас вопросов; по умолчанию data/questions_BINGO_TG.json), DIM_STOCK=0 (не выдавать запас)
 ```
 
 - **Команда**: открывает `http://<host>:<port>/` (комната `main`) или `http://<host>:<port>/r/<код>`
@@ -147,6 +150,35 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
 # → 36 вопросов, k 1..4, статус finished, сумма очков сходится (270 == 270)
 ```
 
+## Запас вопросов BINGO_TG: пакет новым командам при входе
+
+Чтобы играть без подготовки пакетов, в репозитории лежит `data/questions_BINGO_TG.json` —
+212 вопросов пакета BINGO_TG из банка LQUIZ (текст, ответ, `accepted_answers` у 59, комментарий,
+автор, ссылка; медиа в пакете нет). При старте сервер импортирует его в таблицу `stock_questions`
+(пакет заменяется целиком; вопросы с ошибками `validateQuestion` — 3 с «или» в ответе/зачёте — и
+вопросы, ссылающиеся на отсутствующую картинку, — 33 с «Раздаточный материал»/`[файл.png]`/
+«Перед вами картина…» — отбрасываются).
+
+- **При входе команды** (`POST /api/join`) сервер сам выдаёт ей пакет: 6 случайных вопросов из
+  `stock_questions` без пересечений с вопросами, уже лежащими в комнате (вопросы других команд и
+  ботов), и отправляет их как обычный JSON-пакет (`meta.source = "stock:BINGO_TG"`, в ответе
+  `/api/join` — `stockPackage: { source, questionsCount }`; если запаса нет/не хватило —
+  `stockPackage: null`, команда присылает свой пакет как раньше).
+- **Клиент**: в ответе `/api/team/state` у пакета есть `source` и `json` (сырой JSON); поле
+  «JSON пакета» предзаполняется красиво отформатированным JSON (пока команда его не правила),
+  в статусе — «… · из запаса BINGO_TG (можно заменить своим: вставьте JSON и нажмите
+  «Отправить JSON»)». Своя отправка перезаписывает выданный пакет (`source` становится `null`).
+- **Админка**: в колонке «Пакет» у выданных команд — пометка `BINGO_TG`; сложность/предупреждения
+  считаются как обычно (дубли против банка для выданных не проверяются — `bank: null`).
+- **Запас в БД**: `GET /api/health` → `stock: { package, count }`; лог при старте —
+  `Запас вопросов: BINGO_TG — 176 (пропущено: 3 не прошли проверку, 33 с картинкой-раздаткой) …`.
+  Сейчас в запасе **176** вопросов (средняя сложность 3.25: 138 «средний», 34 «сложный», 3 «лёгкий», 1 «очень сложный»); на комнату нужно максимум 7 × 6 = 42 → хватает с запасом.
+- **Отключить/заменить**: `DIM_STOCK=0` (или `off`) — вход не выдаёт пакет; `DIM_STOCK_FILE=<файл>` —
+  свой файл вида `{ "package": "…", "questions": [ { "text", "answer", "accepted_answers",
+  "commentary", "key" } ] }`; `createApp({ stockFile: null })` — то же в коде/тестах.
+- В Android-хосте запас входит в APK (`assets/server/data/questions_BINGO_TG.json`) — игра идёт
+  «из коробки» без банка LQUIZ (банк нужен только ботам и проверке дублей).
+
 ## Android (APK): клиент и хост
 
 Как в LQUIZ, два приложения в `android/` (исходники в репозитории, собранные APK — нет):
@@ -171,6 +203,9 @@ npm run smoke:server                 # node tools/smoke_server.mjs [--packages B
   затем `JAVA_HOME=… ANDROID_HOME=… gradle :app:assembleRelease :host:assembleRelease`
   (JDK 21 с `jlink`, Android SDK 34, Gradle 8.7 / AGP 8.5.2); `release` подписан
   debug-ключом (sideload). Подробности и инструкция по игре — `android/README.md`.
+- **Хост 1.1** (`versionCode 2`, `host-release.apk`): в APK добавлен запас
+  `assets/server/data/questions_BINGO_TG.json` — новые команды получают пакет из BINGO_TG
+  автоматически (без банка LQUIZ; ботовые команды по-прежнему 409).
 - Проверено без телефона (устройство не подключено): `BUILD SUCCESSFUL`; badging
   (`package`, `minSdk 24`, `targetSdk 34`, `native-code: arm64-v8a` у хоста), подпись
   v2 `Verifies`; в APK хоста — 13 файлов `assets/server` и 10 `.so`; распакованные

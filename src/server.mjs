@@ -40,7 +40,8 @@
 //
 //  Запуск: node src/server.mjs [dbPath] [port]
 //  env: ADMIN_TOKEN (если не задан — генерируется и печатается), PORT, HOST, DIM_DB,
-//       QUESTION_TIME_MS (60000), REVEAL_MS (8000), DIM_MEDIA_DIR, DIM_BANK_DB
+//       QUESTION_TIME_MS (60000), REVEAL_MS (8000), DIM_MEDIA_DIR, DIM_BANK_DB,
+//       DIM_STOCK_FILE (data/questions_BINGO_TG.json), DIM_STOCK=0 (не выдавать запас)
 // ===================================================================
 import { createServer as createHttpServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -80,6 +81,7 @@ import {
   DEFAULT_REVEAL_MS,
 } from './game.mjs';
 import { loadBank } from './bank_check.mjs';
+import { dealStockPackage, importStock, stockFileFromEnv } from './stock.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 8 * 1024 * 1024; // 8 МБ (DOCX в base64)
@@ -139,12 +141,18 @@ export function createApp({
   // (если файла нет — дубли пропускаются, сложность считается эвристикой); null — не проверять
   bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db'),
   tickMs = 200, // период доведения таймеров и SSE-рассылки
+  // запас вопросов для новых команд (data/questions_BINGO_TG.json):
+  // DIM_STOCK=0/off — выключить, DIM_STOCK_FILE — свой файл; null — не выдавать
+  stockFile = stockFileFromEnv(),
 } = {}) {
   const db = openDb(dbPath);
   ensureRoom(db, DEFAULT_ROOM, { questionTimeMs, revealMs });
   const bank = bankPath
     ? loadBank(bankPath)
     : { available: false, path: null, count: 0, entries: [], byNorm: new Map() };
+  const stock = stockFile
+    ? importStock(db, stockFile)
+    : { available: false, file: null, package: null, imported: 0, skipped: 0 };
   const pages = {};
   if (serveStatic) {
     pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
@@ -351,6 +359,7 @@ export function createApp({
           status: getGame(db, DEFAULT_ROOM).status,
           rooms: db.prepare('SELECT COUNT(*) AS c FROM rooms').get().c,
           sse: sseClients.size,
+          stock: stock.available ? { package: stock.package, count: stock.imported } : null,
         });
         return;
       }
@@ -360,11 +369,22 @@ export function createApp({
         const room = roomFromUrl(url);
         const body = await readJson(req);
         const { team, token } = joinTeam(db, body.name, room.id);
+        // Новой команде сразу выдаём пакет из запаса (BINGO_TG) — можно заменить своим.
+        let stockPackage = null;
+        if (stock.available) {
+          try {
+            const dealt = dealStockPackage(db, token, { mediaDir });
+            if (dealt.dealt) stockPackage = { source: dealt.source, questionsCount: dealt.questionsCount };
+          } catch {
+            /* запас закончился/недоступен — команда пришлёт свой пакет */
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           room: room.id,
           team: { id: team.id, name: team.name, position: team.position },
           token,
+          stockPackage,
         });
         return;
       }
@@ -585,7 +605,7 @@ export function createApp({
     }
   }
 
-  return { server, db, adminToken, mediaDir, bank, dispose };
+  return { server, db, adminToken, mediaDir, bank, stock, dispose };
 }
 
 
@@ -598,7 +618,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const questionTimeMs = Number(process.env.QUESTION_TIME_MS) || DEFAULT_QUESTION_TIME_MS;
   const revealMs = Number(process.env.REVEAL_MS) || DEFAULT_REVEAL_MS;
   const bankPath = process.env.DIM_BANK_DB || join(__dirname, '..', '..', 'improved', 'hermes_chgk.db');
-  const { server, mediaDir, bank } = createApp({ dbPath, adminToken, questionTimeMs, revealMs, bankPath });
+  const stockFile = stockFileFromEnv();
+  const { server, mediaDir, bank, stock } = createApp({
+    dbPath,
+    adminToken,
+    questionTimeMs,
+    revealMs,
+    bankPath,
+    stockFile,
+  });
   server.listen(port, host, () => {
     console.log(`Димаджинариум: http://${host}:${port}/ — страница команды (комната по умолчанию main)`);
     console.log(`              http://${host}:${port}/r/<код> — команда в комнате <код>`);
@@ -616,6 +644,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       bank.available
         ? `Банк LQUIZ: ${bank.count} вопросов (${bank.path}) — дубли проверяются`
         : `Банк LQUIZ не найден (${bankPath}) — дубли не проверяются`
+    );
+    console.log(
+      stock.available
+        ? `Запас вопросов: ${stock.package} — ${stock.imported} (пропущено: ${stock.skipped} не прошли проверку, ${stock.skippedMedia} с картинкой-раздаткой) (${stock.file}) — новым командам при входе выдаётся 6 вопросов`
+        : `Запас вопросов не загружен (${stockFile || 'выключен DIM_STOCK'}) — команды присылают свои пакеты`
     );
   });
 }

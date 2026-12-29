@@ -357,7 +357,7 @@ function jsonImageOf(q, warnings, idx) {
   return null;
 }
 
-function preparePackage(team, input, { mediaDir = null, bank = null } = {}) {
+function preparePackage(team, input, { mediaDir = null, bank = null, source = null } = {}) {
   const format = String(input?.format ?? '').toLowerCase();
   let questions;
   let warnings = [];
@@ -413,7 +413,16 @@ function preparePackage(team, input, { mediaDir = null, bank = null } = {}) {
     }
     return norm;
   });
-  return { format, questions: normalized, warnings, payload, filename, difficulty, duplicates };
+  return {
+    format,
+    questions: normalized,
+    warnings,
+    payload,
+    filename,
+    difficulty,
+    duplicates,
+    source: source ? String(source) : null,
+  };
 }
 
 /** Принять пакет вопросов от команды (до старта игры). Повторная отправка заменяет пакет. */
@@ -460,6 +469,7 @@ export function submitPackage(db, token, input, opts = {}) {
         ? { average: prep.difficulty.average, label: prep.difficulty.label }
         : null,
       duplicates: prep.duplicates ? prep.duplicates.length : 0,
+      source: prep.source ?? null, // 'stock:BINGO_TG' — пакет выдан из запаса
     });
     db.prepare(
       `INSERT INTO packages (team_id, format, payload, meta, submitted_at)
@@ -1082,6 +1092,8 @@ export function teamState(db, token) {
           filename: meta?.filename ?? null,
           difficulty: meta?.difficulty ?? null,
           duplicates: meta?.duplicates ?? 0,
+          source: meta?.source ?? null,
+          json: pkg.format === 'json' ? pkg.payload : null,
           submittedAt: pkg.submitted_at,
         }
       : { submitted: false },
@@ -1199,6 +1211,7 @@ export function adminState(db, room = DEFAULT_ROOM) {
       warnings: t.meta ? safeJson(t.meta)?.warnings ?? [] : [],
       difficulty: t.meta ? safeJson(t.meta)?.difficulty ?? null : null,
       duplicates: t.meta ? safeJson(t.meta)?.duplicates ?? 0 : 0,
+      source: t.meta ? safeJson(t.meta)?.source ?? null : null,
       submittedAt: t.package_submitted_at ?? null,
     })),
     canStart:
@@ -1214,7 +1227,7 @@ export function adminState(db, room = DEFAULT_ROOM) {
 
 // ---------------- ботовые команды ----------------
 
-function shuffled(list) {
+export function shuffled(list) {
   const arr = [...list];
   for (let i = arr.length - 1; i > 0; i -= 1) {
     const j = randomBytes(1)[0] % (i + 1);

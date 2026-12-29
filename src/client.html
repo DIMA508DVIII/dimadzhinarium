@@ -200,6 +200,8 @@
   let paintInterval = null;
   let lockedForQuestion = null; // key вопроса, на котором уже истекло время
   let lastPaused = false;       // была ли пауза на предыдущем опросе
+  let jsonEdited = false;       // команда правила поле JSON сама
+  let lastAutoJson = '';        // последний JSON, вставленный сервером/запасом
 
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -321,6 +323,7 @@
   }
 
   $('send-json').addEventListener('click', () => sendPackage({ format: 'json', json: $('json-text').value }));
+  $('json-text').addEventListener('input', () => { jsonEdited = true; });
 
   $('docx-file').addEventListener('change', async (ev) => {
     const file = ev.target.files && ev.target.files[0];
@@ -448,9 +451,19 @@
         const diffNote = st.package.difficulty
           ? ` · сложность ≈ ${st.package.difficulty.average}/5 (${st.package.difficulty.label})`
           : '';
-        $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}${esc(diffNote)}</div>` + renderWarnings(st.package.warnings);
+        const srcNote = st.package.source
+          ? ` · из запаса ${esc(String(st.package.source).replace(/^stock:/, ''))} (можно заменить своим: вставьте JSON и нажмите «Отправить JSON»)`
+          : '';
+        $('pkg-status').innerHTML = `<div class="ok">Ваш пакет принят: ${st.package.questionsCount} вопрос(ов), формат ${esc(st.package.format)}${esc(fileNote)}${esc(diffNote)}${srcNote}</div>` + renderWarnings(st.package.warnings);
       } else {
         $('pkg-status').innerHTML = '<div class="warn">Пакет ещё не прислан</div>';
+      }
+      // JSON пакета (свой или выданный из запаса) — в поле, если команда его ещё не правила
+      if (st.package.submitted && st.package.json && !jsonEdited && st.package.json !== lastAutoJson) {
+        let pretty = st.package.json;
+        try { pretty = JSON.stringify(JSON.parse(st.package.json), null, 2); } catch { /* как есть */ }
+        lastAutoJson = st.package.json;
+        $('json-text').value = pretty;
       }
     }
 
