@@ -9,6 +9,8 @@
 //    GET /r/<код>         — страница команды в комнате <код>
 //    GET /admin?room=…    — админка ведущего (комнаты, старт, фиксация, боты)
 //    GET /screen?room=…   — экран зала (проектор)
+//    GET /view?room=…     — просмотр для зрителей: без поля ответа, выбор команды и имя
+//                           (то же: /r/<код>/view)
 //
 //  API (у админских/public — ?room=<код>, по умолчанию main):
 //    POST /api/join                     ?room= { name } → { team, token }
@@ -158,6 +160,7 @@ export function createApp({
     pages.client = readFileSync(join(__dirname, 'client.html'), 'utf8');
     pages.admin = readFileSync(join(__dirname, 'admin.html'), 'utf8');
     pages.screen = readFileSync(join(__dirname, 'screen.html'), 'utf8');
+    pages.viewer = readFileSync(join(__dirname, 'viewer.html'), 'utf8');
   }
   const adminTokens = new Set(Array.isArray(adminToken) ? adminToken : [adminToken]);
 
@@ -326,6 +329,15 @@ export function createApp({
         sendPage(res, pages.screen);
         return;
       }
+      if (
+        method === 'GET' &&
+        (path === '/view' ||
+          path === '/view.html' ||
+          /^\/r\/[a-z0-9][a-z0-9-]{1,23}\/view\/?$/.test(path))
+      ) {
+        sendPage(res, pages.viewer);
+        return;
+      }
       if (method === 'GET' && path.startsWith('/media/')) {
         const name = decodeURIComponent(path.slice('/media/'.length));
         if (!mediaDir || !MEDIA_FILE_RE.test(name) || name.includes('..')) {
@@ -450,6 +462,7 @@ export function createApp({
           links: {
             client: `/r/${room.id}`,
             screen: `/screen?room=${room.id}`,
+            viewer: `/view?room=${room.id}`,
             admin: `/admin?room=${room.id}&token=${roomToken}`,
           },
         });
@@ -632,6 +645,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`              http://${host}:${port}/r/<код> — команда в комнате <код>`);
     console.log(`              http://${host}:${port}/admin?token=${adminToken} — админка (комнаты, боты, комнаты выс.)`);
     console.log(`              http://${host}:${port}/screen — экран зала (проектор)`);
+    console.log(`              http://${host}:${port}/view?room=<код> — просмотр для зрителей (без поля ответа)`);
     console.log(`ADMIN_TOKEN: ${adminToken}${envToken ? ' (из env)' : ' (сгенерирован)'} (мастер-токен: любая комната)`);
     console.log('SSE: /api/team/events, /api/admin/events, /api/public/events (рассылка каждые 200 мс при изменениях)');
     console.log(

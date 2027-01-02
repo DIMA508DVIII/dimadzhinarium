@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private Button stopBtn;
     private Button adminBtn;
     private Button screenBtn;
+    private Button viewerBtn;
     private Button clientBtn;
     private TextView statusText;
     private TextView addressesText;
@@ -150,6 +151,10 @@ public class MainActivity extends Activity {
         screenBtn.setOnClickListener(v -> openWeb("/screen", "Экран зала"));
         content.addView(screenBtn, fullLp(dp(8)));
 
+        viewerBtn = button("👀 Просмотр для зрителей", Color.parseColor("#E2E8F0"), COLOR_TEXT);
+        viewerBtn.setOnClickListener(v -> openWeb("/view", "Просмотр"));
+        content.addView(viewerBtn, fullLp(dp(8)));
+
         clientBtn = button("📱 Страница команды (на этом телефоне)", Color.parseColor("#E2E8F0"), COLOR_TEXT);
         clientBtn.setOnClickListener(v -> openWeb("/", "Команда"));
         content.addView(clientBtn, fullLp(dp(8)));
@@ -167,7 +172,7 @@ public class MainActivity extends Activity {
         TextView addrHint = hint("Игроки в той же Wi-Fi сети открывают адрес в браузере или в клиентском приложении "
                 + "«Димаджинариум» (там: адрес сервера, комната, название команды).\n"
                 + "Комната по умолчанию — main (адрес http://IP:ПОРТ/). Другие комнаты создаются в админке "
-                + "(«Создать комнату»): её адрес — http://IP:ПОРТ/r/<код>, экран — /screen?room=<код>.\n"
+                + "(«Создать комнату»): её адрес — http://IP:ПОРТ/r/<код>, экран — /screen?room=<код>, просмотр — /view?room=<код>.\n"
                 + "Ботовые команды в этом APK недоступны (для них нужен банк LQUIZ) — играют люди.");
         content.addView(addrHint);
 
@@ -348,6 +353,7 @@ public class MainActivity extends Activity {
         stopBtn.setEnabled(running || !phase.equals("Остановлен"));
         adminBtn.setEnabled(running);
         screenBtn.setEnabled(running);
+        viewerBtn.setEnabled(running);
         clientBtn.setEnabled(running);
         portInput.setEnabled(!running);
         tokenInput.setEnabled(!running);
@@ -362,7 +368,7 @@ public class MainActivity extends Activity {
             if (ips.isEmpty()) {
                 sb.append("Wi-Fi адрес не найден — включите Wi-Fi или точку доступа.\n");
             }
-            sb.append("Другие комнаты: http://IP:").append(port).append("/r/<код> · экран /screen?room=<код>\n");
+            sb.append("Другие комнаты: http://IP:").append(port).append("/r/<код> · экран /screen?room=<код> · просмотр /view?room=<код>\n");
             sb.append("Админка (в приложении или с ПК): /admin?token=").append(tokenInput.getText().toString().trim());
             addressesText.setText(sb.toString());
         } else {

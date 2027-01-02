@@ -386,7 +386,8 @@
     $('room-title').textContent = st.room && st.room.title ? `— ${st.room.title}` : '';
     $('room-links').innerHTML =
       `команда: <a href="/r/${encodeURIComponent(ROOM)}" target="_blank">/r/${esc(ROOM)}</a> · ` +
-      `экран: <a href="/screen?room=${encodeURIComponent(ROOM)}" target="_blank">/screen?room=${esc(ROOM)}</a>`;
+      `экран: <a href="/screen?room=${encodeURIComponent(ROOM)}" target="_blank">/screen?room=${esc(ROOM)}</a> · ` +
+      `просмотр: <a href="/view?room=${encodeURIComponent(ROOM)}" target="_blank">/view?room=${esc(ROOM)}</a>`;
     let roomTokens = {};
     try { roomTokens = JSON.parse(localStorage.getItem('dim_admin_room_tokens') || '{}'); } catch { roomTokens = {}; }
     $('rooms-list').innerHTML = (st.rooms || []).map((r) => {
@@ -395,7 +396,8 @@
       const title = r.title ? ` — ${esc(r.title)}` : '';
       return `<div>• <a href="${esc(adminHref)}"><b>${esc(r.id)}</b></a>${title}${cur} · ${esc(r.status)} · команд ${r.teams} · ` +
         `<a href="/r/${encodeURIComponent(r.id)}" target="_blank">команда</a> · ` +
-        `<a href="/screen?room=${encodeURIComponent(r.id)}" target="_blank">экран</a></div>`;
+        `<a href="/screen?room=${encodeURIComponent(r.id)}" target="_blank">экран</a> · ` +
+        `<a href="/view?room=${encodeURIComponent(r.id)}" target="_blank">просмотр</a></div>`;
     }).join('');
     $('game-sub').textContent = `команд: ${g.teamCount} · режим: ${g.scoringMode}` +
       (g.status === 'playing' ? ` · раунд ${g.currentRound}, слот ${g.currentSlot + 1}${paused ? ' · ⏸ пауза' : ''}` : '');

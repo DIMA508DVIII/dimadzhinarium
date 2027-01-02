@@ -13,7 +13,7 @@ function scriptOf(file) {
   return { html, script: m[1] };
 }
 
-for (const file of ['client.html', 'admin.html', 'screen.html']) {
+for (const file of ['client.html', 'admin.html', 'screen.html', 'viewer.html']) {
   test(`HTML ${file}: скрипт синтаксически корректен`, () => {
     const { script } = scriptOf(file);
     // Важно: ошибка синтаксиса (например, дубль имени paintTimer) молча ломает всю страницу.

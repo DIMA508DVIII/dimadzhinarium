@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Димаджинариум — просмотр</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card-bg: #ffffff;
+    --text: #0f172a;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --accent: #3b82f6;
+    --danger: #ef4444;
+    --success: #10b981;
+    --warning: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 16px 40px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  h1 { margin: 0; font-size: 26px; }
+  h3 { margin: 0 0 10px; font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .badge {
+    background: var(--danger); color: #fff; padding: 5px 14px; border-radius: 999px;
+    font-size: 13px; font-weight: 700;
+  }
+  .badge.success { background: var(--success); }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  .wrap { width: 100%; max-width: 820px; display: grid; gap: 16px; }
+  .card {
+    background: var(--card-bg); border-radius: 12px; padding: 20px;
+    box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.05);
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  input, select {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #cbd5e1;
+    font: inherit; font-size: 14px; background: #fff; color: var(--text);
+  }
+  input:disabled { background: #f1f5f9; color: var(--muted); }
+  button {
+    background: var(--accent); color: #fff; border: none; padding: 11px 16px;
+    border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { opacity: 0.9; }
+  button:disabled { background: #cbd5e1; cursor: not-allowed; }
+  button.secondary { background: #e2e8f0; color: #334155; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .chip {
+    padding: 5px 12px; border-radius: 999px; background: #f1f5f9;
+    border: 1px solid var(--border); font-size: 13px;
+  }
+  .chip.ok { border-color: var(--success); color: #047857; }
+
+  /* ---- таймер (как в клиенте команды) ---- */
+  #timer-box { margin: 6px 0 14px; }
+  .timer-row { display: flex; align-items: baseline; gap: 10px; }
+  #timerText { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 44px; line-height: 1; }
+  #timerText.low { color: var(--danger); }
+  #timerLabel { color: var(--muted); font-size: 14px; }
+  #timerTrack {
+    height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 8px;
+  }
+  #timerFill {
+    height: 100%; width: 100%; background: var(--accent); border-radius: 999px;
+    transition: width 0.12s linear, background 0.2s ease;
+  }
+  #timerFill.low { background: var(--danger); }
+  #timerFill.reveal { background: var(--success); }
+
+  #q-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  #q-text { white-space: pre-wrap; font-size: 18px; line-height: 1.5; margin: 10px 0 14px; }
+  #q-image { max-width: 100%; max-height: 45vh; object-fit: contain; border-radius: 10px; margin: 0 0 12px; display: block; }
+  #reveal-box { margin-top: 12px; padding: 14px; border-radius: 10px; background: #f1f5f9; border-left: 4px solid var(--accent); }
+  #reveal-box .ans { font-size: 20px; font-weight: 700; margin: 2px 0 8px; }
+  #finish-box { text-align: center; padding: 10px 0; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--border); font-size: 14px; }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; font-weight: 600; }
+  td.pts { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Димаджинариум</h1>
+  <span id="badge" class="badge" hidden></span>
+</header>
+
+<div class="wrap">
+  <section id="join-card" class="card" hidden>
+    <h3>Просмотр игры</h3>
+    <div class="muted">Поля ответа здесь нет — ответы отправляет только клиент команды.
+      Выберите команду из уже подключившихся в комнате и напишите своё имя.</div>
+    <div id="room-line" class="muted" style="margin:10px 0"></div>
+    <div class="row" style="margin-bottom:10px">
+      <label class="muted" for="team-select" style="min-width:70px">Команда</label>
+      <select id="team-select" style="flex:1; min-width:200px"></select>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <label class="muted" for="viewer-name" style="min-width:70px">Ваше имя</label>
+      <input id="viewer-name" maxlength="40" placeholder="Например, Иван" style="flex:1; min-width:200px" autocomplete="off">
+    </div>
+    <button id="join-btn" disabled>Смотреть</button>
+    <div id="join-note" class="muted" style="margin-top:8px"></div>
+  </section>
+
+  <section id="app" hidden>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <span id="status-line" class="muted"></span>
+        <button id="leave-btn" class="secondary" style="padding:6px 10px; font-size:12px">Сменить команду</button>
+      </div>
+      <div id="lobby" hidden style="margin-top:10px">
+        <div id="lobby-sub" class="muted"></div>
+        <div id="lobby-teams" class="chips"></div>
+      </div>
+      <div id="game-card" hidden>
+        <div id="q-head">
+          <span id="q-progress" class="muted"></span>
+          <span id="q-author" class="muted"></span>
+        </div>
+        <div id="timer-box">
+          <div class="timer-row">
+            <span id="timerText">—</span>
+            <span id="timerLabel"></span>
+          </div>
+          <div id="timerTrack"><div id="timerFill"></div></div>
+        </div>
+        <div id="q-text"></div>
+        <img id="q-image" alt="Раздатка" hidden>
+        <div id="reveal-box" hidden>
+          <div class="muted">Правильный ответ</div>
+          <div class="ans" id="reveal-answer"></div>
+          <div class="muted" id="reveal-accepted"></div>
+          <div class="muted" id="reveal-comment" style="white-space:pre-wrap; margin-top:8px"></div>
+          <div class="muted" id="reveal-k" style="margin-top:8px"></div>
+        </div>
+      </div>
+      <div id="finish-box" hidden>
+        <div style="font-size:20px; font-weight:800">🏁 Игра завершена</div>
+        <div id="winner" class="muted" style="margin-top:6px"></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3>Лидерборд</h3>
+      <table>
+        <thead><tr><th>#</th><th>Команда</th><th style="text-align:right">Очки</th></tr></thead>
+        <tbody id="leaderboard"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<footer id="foot-note" class="muted" style="text-align:center"></footer>
+
+<script>
+(() => {
+  const pathRoom = /^\/r\/([a-z0-9][a-z0-9-]{1,23})\/view\/?$/.exec(location.pathname);
+  const ROOM = (pathRoom && pathRoom[1]) || new URLSearchParams(location.search).get('room') || 'main';
+  const LS_KEY = 'dim_viewer_' + ROOM;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let state = null;
+  let fetchedAt = 0;
+  let lastSseAt = 0;
+  let es = null;
+  let viewerTeam = '';
+  let viewerName = '';
+  let joined = false;
+
+  function loadSaved() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+      if (saved && saved.team && saved.name) {
+        viewerTeam = saved.team;
+        viewerName = saved.name;
+        joined = true;
+      }
+    } catch { /* нет сохранённого выбора */ }
+  }
+  loadSaved();
+
+  function fmt(ms) {
+    const totalSec = Math.ceil(Math.max(0, ms) / 1000);
+    return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}`;
+  }
+
+  function validateJoin() {
+    $('join-btn').disabled = !($('team-select').value.trim() && $('viewer-name').value.trim());
+  }
+
+  // Список команд для выбора: те, кто уже подключился (из publicState.teams).
+  function paintTeamSelect(st) {
+    const sel = $('team-select');
+    const teams = st && Array.isArray(st.teams) ? st.teams : [];
+    const prev = sel.value || viewerTeam;
+    sel.innerHTML = '';
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = teams.length ? '— выберите команду —' : '— пока никто не подключился —';
+    sel.appendChild(ph);
+    for (const t of teams) {
+      const o = document.createElement('option');
+      o.value = t.name;
+      o.textContent = (t.isBot ? '🤖 ' : '') + t.name;
+      sel.appendChild(o);
+    }
+    if (prev && teams.some((t) => t.name === prev)) sel.value = prev;
+    $('join-note').textContent = teams.length
+      ? 'Выберите команду из подключившихся и напишите своё имя.'
+      : 'Пока ни одна команда не подключилась — ждём…';
+    validateJoin();
+  }
+
+  function showJoin() {
+    $('join-card').hidden = false;
+    $('app').hidden = true;
+    $('badge').hidden = true;
+    $('room-line').textContent = `Комната: ${ROOM}${ROOM === 'main' ? '' : ` (адрес /r/${ROOM})`}`;
+    if (state) paintTeamSelect(state);
+    else $('join-note').textContent = 'Ждём список команд…';
+  }
+
+  function showApp() {
+    $('join-card').hidden = true;
+    $('app').hidden = false;
+    $('badge').hidden = false;
+    $('badge').className = 'badge success';
+    $('badge').textContent = `👀 Зритель: ${viewerName} · за команду ${viewerTeam}`;
+  }
+
+  function render(st) {
+    state = st;
+    fetchedAt = Date.now();
+    if (!joined) { paintTeamSelect(st); return; }
+    const g = st.game;
+    const status = st.status;
+
+    $('status-line').textContent =
+      status === 'questions'
+        ? `Сбор пакетов · команд ${st.teams.length}`
+        : status === 'playing'
+          ? `Раунд ${g.currentRound} из 6 · режим ${g.scoringMode}${g.paused ? ' · ⏸ пауза' : ''}`
+          : 'Игра завершена';
+
+    $('lobby').hidden = status !== 'questions';
+    $('game-card').hidden = status !== 'playing' || !st.question;
+    $('finish-box').hidden = status !== 'finished';
+
+    if (status === 'questions') {
+      const ready = st.teams.filter((t) => t.submitted).length;
+      $('lobby-sub').textContent = `Пакеты прислали: ${ready} из ${st.teams.length} команд`;
+      // innerHTML только через esc(): имена команд приходят от пользователей
+      $('lobby-teams').innerHTML = st.teams
+        .map((t) => `<span class="chip ${t.submitted ? 'ok' : ''}">${t.isBot ? '🤖 ' : ''}${esc(t.name)}${t.submitted ? ' ✓' : ''}</span>`)
+        .join('');
+    }
+
+    if (status === 'playing' && st.question) {
+      const q = st.question;
+      $('q-progress').textContent = `Вопрос ${q.number} из ${q.total} · раунд ${q.round}`;
+      $('q-author').textContent = `Автор вопроса: ${q.authorName}`;
+      $('q-text').textContent = q.text;
+      if (q.mediaUrl) {
+        if ($('q-image').getAttribute('src') !== q.mediaUrl) $('q-image').setAttribute('src', q.mediaUrl);
+        $('q-image').hidden = false;
+      } else {
+        $('q-image').hidden = true;
+        $('q-image').removeAttribute('src');
+      }
+      $('reveal-box').hidden = !q.finalized;
+      if (q.finalized) {
+        $('reveal-answer').textContent = q.answer || '—';
+        $('reveal-accepted').textContent = q.accepted ? `Зачёт: ${q.accepted}` : '';
+        $('reveal-comment').textContent = q.commentary || '';
+        $('reveal-k').textContent = `Верно ответили: ${q.k} из ${q.answering}`;
+      }
+    }
+
+    if (status === 'finished') {
+      const top = st.leaderboard[0];
+      $('winner').textContent = top ? `Победитель: ${top.name} — ${top.points} очк.` : '';
+    }
+
+    // innerHTML только через esc(): имена команд приходят от пользователей
+    $('leaderboard').innerHTML = st.leaderboard
+      .map((row, i) => `<tr><td>${i + 1}</td><td>${row.isBot ? '🤖 ' : ''}${esc(row.name)}</td><td class="pts">${row.points}</td></tr>`)
+      .join('');
+    $('foot-note').textContent = `Просмотр · комната ${ROOM} · режим ${g.scoringMode}`;
+  }
+
+  function paint() {
+    if (!state || state.status !== 'playing' || !state.question) return;
+    const g = state.game;
+    const elapsed = Date.now() - fetchedAt;
+    const text = $('timerText');
+    const label = $('timerLabel');
+    const fill = $('timerFill');
+    if (g.phase === 'question') {
+      const left = Math.max(0, (Number(g.timeLeftMs) || 0) - (g.paused ? 0 : elapsed));
+      text.textContent = fmt(left);
+      const total = Number(g.questionTimeMs) || 1;
+      fill.style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+      fill.classList.remove('reveal');
+      const low = left <= 5000;
+      text.classList.toggle('low', low);
+      fill.classList.toggle('low', low);
+      label.textContent = g.paused ? '⏸ пауза' : left > 0 ? 'на ответ' : 'время вышло';
+    } else {
+      const left = Math.max(0, (Number(g.revealLeftMs) || 0) - elapsed);
+      text.textContent = fmt(left);
+      text.classList.remove('low');
+      fill.classList.remove('low');
+      fill.classList.add('reveal');
+      fill.style.width = `${Math.max(0, Math.min(100, (left / (Number(g.revealMs) || 1)) * 100))}%`;
+      label.textContent = left > 0 ? `показ ответа · далее через ${Math.ceil(left / 1000)} с` : 'следующий вопрос…';
+    }
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch(`/api/public/state?room=${encodeURIComponent(ROOM)}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data && data.ok) render(data);
+      else if (data && data.error) $('join-note').textContent = data.error;
+    } catch {
+      if (joined) $('status-line').textContent = 'нет связи с сервером';
+      else $('join-note').textContent = 'нет связи с сервером';
+    }
+  }
+
+  // реалтайм: SSE (как экран зала); запасной опрос — если поток недоступен
+  function connectEvents() {
+    if (typeof EventSource === 'undefined') return;
+    es = new EventSource(`/api/public/events?room=${encodeURIComponent(ROOM)}`);
+    es.onopen = () => { lastSseAt = Date.now(); };
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.ok) { lastSseAt = Date.now(); render(data); }
+      } catch { /* некорректное событие — пропускаем */ }
+    };
+    es.onerror = () => { /* EventSource переподключится сам */ };
+  }
+
+  $('team-select').addEventListener('change', validateJoin);
+  $('viewer-name').addEventListener('input', validateJoin);
+  $('join-btn').addEventListener('click', () => {
+    const t = $('team-select').value.trim();
+    const n = $('viewer-name').value.trim();
+    if (!t || !n) return;
+    viewerTeam = t;
+    viewerName = n;
+    joined = true;
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ team: t, name: n })); } catch { /* приватный режим */ }
+    showApp();
+    if (state) render(state);
+  });
+  $('leave-btn').addEventListener('click', () => {
+    try { localStorage.removeItem(LS_KEY); } catch { /* приватный режим */ }
+    joined = false;
+    viewerTeam = '';
+    viewerName = '';
+    showJoin();
+  });
+
+  if (joined) showApp();
+  else showJoin();
+  poll();
+  connectEvents();
+  setInterval(() => { if (Date.now() - lastSseAt > 3000) poll(); }, 1000);
+  setInterval(paint, 100);
+})();
+</script>
+</body>
+</html>
